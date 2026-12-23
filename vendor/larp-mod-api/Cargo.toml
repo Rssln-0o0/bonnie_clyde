@@ -1,0 +1,12 @@
+[package]
+name = "larp-mod-api"
+description = "The ABI between larp and mods. Vendored unchanged from SixM (https://github.com/traidy2222/sixm, crates/larp-mod-api @ bf80927)."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The generated native tables are large and not ours to lint.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
