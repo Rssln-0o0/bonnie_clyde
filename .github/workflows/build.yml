@@ -1,0 +1,89 @@
+name: Bonnie and Clyde
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      package: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p gta6coop -p coop-bot
+      - name: Package experimental build
+        id: package
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "Workspace version missing" }
+          $version = $line.Matches[0].Groups[1].Value
+          $name = "bonnie-clyde-v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag must match the workspace version" }
+          } else {
+            $name += "-" + $env:GITHUB_SHA.Substring(0,7)
+          }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/release/gta6coop.dll dist/gta6coop.asi
+          Copy-Item target/release/gta6coop.pdb,target/release/coop-bot.exe dist/
+          Copy-Item README.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
+          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/gta6coop/assets/FONT-LICENSE dist/
+          "name=$name" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/
+          if-no-files-found: error
+
+  prerelease:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.package }}
+          path: dist
+      - name: Archive and checksum
+        shell: pwsh
+        env:
+          PACKAGE: ${{ needs.build.outputs.package }}
+        run: |
+          $zip = "$env:PACKAGE.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash)  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          name: Bonnie & Clyde ${{ github.ref_name }} (experimental)
+          body: |
+            Two-player free-roam playtest. Both players need this exact archive and separate backed-up saves.
+            Please read INSTALL.txt. Crashes, divergent AI and missed or duplicate loot are possible.
+            [Report a problem](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with redacted logs.
+            Based on [Wanted Together by TalonEye](https://github.com/TalonEye/gta6coop).
+          files: |
+            ${{ needs.build.outputs.package }}.zip
+            ${{ needs.build.outputs.package }}.zip.sha256
+          fail_on_unmatched_files: true
