@@ -46,7 +46,7 @@ jobs:
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
           Copy-Item target/release/bc_coop_bot.exe dist/
-          Copy-Item README.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
+          Copy-Item README.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
           Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/bc_coop/assets/FONT-LICENSE dist/
           "name=$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
@@ -78,11 +78,7 @@ jobs:
         with:
           prerelease: true
           name: Bonnie & Clyde ${{ github.ref_name }} (experimental)
-          body: |
-            Two-player free-roam playtest. Both players need this exact archive and separate backed-up saves.
-            Please read INSTALL.txt. Crashes, divergent AI and missed or duplicate loot are possible.
-            [Report a problem](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with redacted logs.
-            Based on [Wanted Together by TalonEye](https://github.com/TalonEye/gta6coop).
+          body_path: dist/RELEASE.md
           files: |
             ${{ needs.build.outputs.package }}.zip
             ${{ needs.build.outputs.package }}.zip.sha256

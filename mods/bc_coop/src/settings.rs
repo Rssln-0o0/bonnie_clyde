@@ -220,7 +220,7 @@ impl Settings {
             }
             Set::PhoneApp(on) => {
                 self.phone_app = on;
-                format!("the Co-op app on the phone: {} (needs VISE)", on_off(on))
+                format!("VISE phone app: {} for this launch (restart to release hooks)", on_off(on))
             }
             Set::PhoneScreen(r) => {
                 self.phone_screen = r;
@@ -326,7 +326,9 @@ impl Settings {
             catch_up: s.get_parsed("catch_up").unwrap_or(true),
             test_car: s.get("test_car").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
             test_police: s.get("test_police").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
-            phone_app: s.get_parsed("phone_app").unwrap_or(true),
+            // 0.1.0 saved "true" by default. Watchers last until reload,
+            // so require a deliberate opt-in on each launch.
+            phone_app: false,
             phone_screen: s.get("phone_screen").and_then(phone::parse_rect),
             companion_perschar: s.get("companion_perschar").and_then(companion::Perschar::parse).unwrap_or_default(),
             follow_strict_vodka: s.get("follow_strict_vodka").and_then(follow::Vodka::parse).unwrap_or_default(),
@@ -371,7 +373,7 @@ impl Settings {
         s.set("catch_up", self.catch_up);
         s.set("test_car", format!("{:016x}", self.test_car));
         s.set("test_police", format!("{:016x}", self.test_police));
-        s.set("phone_app", self.phone_app);
+        s.remove("phone_app");
         match self.phone_screen {
             Some(r) => s.set("phone_screen", phone::rect_text(r)),
             None => s.remove("phone_screen"),

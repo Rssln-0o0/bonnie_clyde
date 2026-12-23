@@ -411,11 +411,14 @@ extern "C" fn script_main() {
             (vh.log_line)(c"[bc_coop] the mod failed to start (see its log)".as_ptr());
         }
     }
+    let mut ticks = Vec::new();
+    let mut pad_retry = None;
     loop {
         IN_FIBER.store(true, Ordering::Relaxed);
-        begin_tick();
-        let ticks: Vec<(TickFn, usize)> = lock(&TICKS).clone();
-        for (f, user) in ticks {
+        begin_tick(&mut pad_retry);
+        // Reuse capacity, releasing the registry lock before callbacks.
+        ticks.clone_from(&*lock(&TICKS));
+        for &(f, user) in &ticks {
             f(user as *mut c_void);
         }
         draw_panels(vh);
@@ -525,11 +528,26 @@ extern "C" fn on_key(key: u32, _repeats: u16, _scan: u8, _extended: i32, _alt: i
     }
 }
 
-fn begin_tick() {
+// A disconnected controller can be expensive to query. Never throttle
+// connected pads, and never call the host while holding the input mutex.
+fn poll_pad(retry: &mut Option<Instant>, now: Instant, read: impl FnOnce(&mut VhPad) -> bool) -> (VhPad, bool) {
+    let mut p = VhPad::default();
+    if retry.is_some_and(|at| now < at) {
+        return (p, false);
+    }
+    if read(&mut p) {
+        *retry = None;
+        (p, true)
+    } else {
+        *retry = Some(now + std::time::Duration::from_millis(500));
+        (VhPad::default(), false)
+    }
+}
+
+fn begin_tick(retry: &mut Option<Instant>) {
+    let (p, connected) = poll_pad(retry, Instant::now(), |p| vh().and_then(|v| v.pad).is_some_and(|f| f(p) != 0));
     let mut i = lock(&INPUT);
     i.pressed = std::mem::replace(&mut i.went_down, [false; 256]);
-    let mut p = VhPad::default();
-    let connected = vh().and_then(|v| v.pad).is_some_and(|f| f(&mut p) != 0);
     VH_PAD.store(u32::from(p.buttons) | if connected { 1 << 31 } else { 0 }, Ordering::Relaxed);
     let x = u32::from(p.buttons);
     // XInput's bits to larp's (`larp_mod_api::pad`).
@@ -601,7 +619,14 @@ extern "C" fn native_exists(hash: u64) -> bool {
     *lock(&EXISTS).get_or_insert_with(HashMap::new).entry(hash).or_insert_with(|| (v.native_exists)(hash) != 0)
 }
 
+#[cfg(test)]
+thread_local! {
+    static NATIVE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 extern "C" fn invoke(hash: u64, args: *const u64, count: u32, result: *mut u64) -> bool {
+    #[cfg(test)]
+    NATIVE_CALLS.with(|n| n.set(n.get() + 1));
     let Some(v) = vh() else { return false };
     if !IN_FIBER.load(Ordering::Relaxed) || count > 32 || !native_exists(hash) {
         return false;
@@ -1351,6 +1376,54 @@ static API: Api = Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_pad_backs_off_and_connected_pad_stays_responsive() {
+        let now = Instant::now();
+        let mut retry = None;
+        assert!(!poll_pad(&mut retry, now, |_| false).1);
+        assert!(!poll_pad(&mut retry, now, |_| panic!("polled too early")).1);
+        let later = now + std::time::Duration::from_millis(500);
+        assert!(poll_pad(&mut retry, later, |_| true).1);
+        assert!(poll_pad(&mut retry, later, |_| true).1);
+        assert!(!poll_pad(&mut retry, later, |_| false).1);
+    }
+
+    #[test]
+    fn closed_menu_without_a_session_never_samples_the_game() {
+        let m = larp_mod_api::Mod::new(&API, "bc_coop").unwrap();
+        let settings = crate::settings::Settings::load(&m);
+        let mut menu = larp_mod_api::menu::Menu::new("Test").key(settings.menu_key);
+        let mut typing = None;
+        let key = (settings.menu_key & 0xff) as usize;
+        let mut state = crate::new_coop(settings);
+        state.kept = crate::feature::kept_now(&state.features);
+        *crate::coop() = Some(state);
+        NATIVE_CALLS.with(|n| n.set(0));
+        for _ in 0..1000 {
+            crate::tick(&m, &mut menu, &mut typing);
+        }
+        let c = crate::coop().take().unwrap();
+        assert_eq!(NATIVE_CALLS.with(|n| n.get()), 0);
+        assert!(!c.natives_checked && c.me_state.is_none() && c.last_send.is_none());
+        assert!(c.last_role_check.is_none() && c.last_snapshot.is_none());
+        assert!(!c.phone.needs_tick(c.settings.phone_app));
+
+        // Menu-key events must wake the same idle path and release capture.
+        *crate::coop() = Some(c);
+        for open in [true, false] {
+            lock(&INPUT).pressed[key] = true;
+            crate::tick(&m, &mut menu, &mut typing);
+            lock(&INPUT).pressed[key] = false;
+            assert_eq!(menu.is_open(), open);
+            assert_eq!(CAPTURE.load(Ordering::Relaxed), open);
+            crate::tick(&m, &mut menu, &mut typing);
+        }
+        NATIVE_CALLS.with(|n| n.set(0));
+        crate::tick(&m, &mut menu, &mut typing);
+        assert_eq!(NATIVE_CALLS.with(|n| n.get()), 0);
+        crate::coop().take();
+    }
 
     #[test]
     fn keys_type_what_a_us_keyboard_types() {

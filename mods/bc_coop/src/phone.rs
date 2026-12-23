@@ -605,6 +605,15 @@ impl Phone {
         self.auto = p;
     }
 
+    pub(crate) fn probing(&self) -> bool {
+        self.auto.active()
+    }
+
+    pub(crate) fn needs_tick(&self, wanted: bool) -> bool {
+        wanted || self.auto.active() || self.glass.armed() || self.picture_app.is_some()
+            || self.showing || self.tile.is_some() || self.in_picture.is_some() || self.hold > 0
+    }
+
     /// The Co-op menu rows selected since the last call. The unattended
     /// probe's presses are kept to itself (they would host for real).
     pub fn take_choices(&mut self) -> Vec<CoopChoice> {
@@ -671,20 +680,28 @@ impl Phone {
             return;
         }
         let now = m.tick_count();
-        let phone_open = self.vise.as_ref().map(Vise::is_open);
-        self.glass.tick(m, phone_open);
-        self.uibind.tick();
-        if self.vise.is_none() && now >= self.next_try {
-            self.next_try = now + RETRY_TICKS;
-            match Vise::connect() {
-                Ok(v) => {
-                    dlog!(Info, "phone", "VISE's game UI found: {}", v.describe());
-                    self.vise = Some(v);
-                }
-                Err(why) => self.say(why),
-            }
+        if self.glass.armed() {
+            self.glass.tick(m, self.vise.as_ref().map(Vise::is_open));
         }
-        if self.vise.is_none() {
+        // A disabled app must still release an existing overlay and tile.
+        if !wanted && !self.auto.active() && self.picture_app.is_none() {
+            vicehook::set_game_pad(0);
+            if self.in_picture.take().is_some() {
+                vicehook::menu_into_picture(false);
+                menu.set_open(m, false);
+            }
+            if self.showing {
+                menu.set_open(m, false);
+                self.leave(m);
+            }
+            if self.hold > 0 {
+                self.hold = 0;
+                m.capture_input(menu.is_open());
+            }
+            self.remove_tile();
+            return;
+        }
+        if !self.prepare_ui(now, Vise::connect) {
             return;
         }
         let changed = self.serve_words(status);
@@ -1122,6 +1139,29 @@ impl Phone {
     }
 
     /// Logs `why` there is no app, once for each reason.
+    // ViceHook watchers run on game scripts outside the plugin tick. Only
+    // install them once the phone UI they serve is actually available.
+    fn prepare_ui(&mut self, now: u64, connect: impl FnOnce() -> Result<Vise, String>) -> bool {
+        if self.vise.is_none() {
+            if now < self.next_try {
+                return false;
+            }
+            self.next_try = now + RETRY_TICKS;
+            match connect() {
+                Ok(v) => {
+                    dlog!(Info, "phone", "VISE's game UI found: {}", v.describe());
+                    self.vise = Some(v);
+                }
+                Err(why) => {
+                    self.say(why);
+                    return false;
+                }
+            }
+        }
+        self.uibind.tick();
+        true
+    }
+
     fn say(&mut self, why: String) {
         if why != self.said {
             dlog!(Info, "phone", "no Co-op app on the phone: {why}; the menu key still opens the menu");
@@ -1381,6 +1421,29 @@ pub fn rect_text(r: [u16; 4]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_phone_sleeps_except_for_explicit_use_and_cleanup() {
+        let mut phone = Phone::default();
+        assert!(!phone.needs_tick(false));
+        assert!(phone.needs_tick(true));
+        phone.showing = true;
+        assert!(phone.needs_tick(false));
+        phone.showing = false;
+        phone.hold = 1;
+        assert!(phone.needs_tick(false));
+    }
+
+    #[test]
+    fn missing_vise_skips_ui_hooks_and_throttles_retries() {
+        let mut phone = Phone::default();
+        assert!(!phone.prepare_ui(0, || Err("missing".into())));
+        assert!(!phone.prepare_ui(RETRY_TICKS - 1, || panic!("early retry")));
+        assert!(!phone.prepare_ui(RETRY_TICKS, || Err("still missing".into())));
+        assert_eq!(phone.next_try, RETRY_TICKS * 2);
+        assert!(!phone.uibind.watch_attempted());
+        assert!(!phone.glass.armed());
+    }
 
     #[test]
     fn the_coop_screen_is_up_from_its_open_to_an_exit() {

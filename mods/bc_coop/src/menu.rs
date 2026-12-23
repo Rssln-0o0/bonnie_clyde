@@ -393,7 +393,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 actions.push(Action::Set(Set::CatchUp(catch_up)));
             }
             let mut phone_app = settings.phone_app;
-            if ui.toggle("Co-op app on the phone (VISE)", &mut phone_app) {
+            if ui.toggle("VISE phone app (this launch)", &mut phone_app) {
                 actions.push(Action::Set(Set::PhoneApp(phone_app)));
             }
             ui.submenu("Phone app screen position", |ui| {

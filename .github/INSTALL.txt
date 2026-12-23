@@ -7,6 +7,9 @@ This build can crash or change persistent game state.
 2. With ViceHook installed, copy bc_coop.asi into VODKA\mods.
    VISE users should use VODKA\plugins instead. Use one location only.
    Never load Bonnie & Clyde alongside Wanted Together or another bc_coop build.
+   For Larp, rename the plugin to bc_coop.dll and use bin\mods instead (F7).
+   The optional VISE phone app is off each launch. Restart after testing it
+   to unload its watchers. See RELEASE.md for the performance test steps.
 3. Load a free-roam save. Open F1, then Customization to choose your role.
 4. Both players enable Free Roam in Connect and set the same private session code.
 5. Host a session. The guest chooses Join by address and enters the host address.
