@@ -183,6 +183,8 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 c.settings.code = coop_net::clean_code(&code);
             }
             c.settings.save(m);
+            // Console and phone actions may start a session without opening the menu.
+            crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
             let (drive, timing) = link();
             let s = Session::host_on(c.settings.port, me, timing, drive).map_err(|e| {
@@ -208,6 +210,8 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             }
             c.settings.last_join = Some(address.clone());
             c.settings.save(m);
+            // Console and phone actions may start a session without opening the menu.
+            crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
             let (drive, timing) = link();
             let s = Session::join_on(addr, me, timing, drive).map_err(|e| {
@@ -221,6 +225,8 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
         Action::HostPunch { friend } => {
             let peer = parse_address(&friend, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "punch host {friend:?}: {e}"))?;
             end_session(m, c, "a new session was started");
+            // Console and phone actions may start a session without opening the menu.
+            crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
             let (drive, timing) = link();
             let s = Session::host_punch(c.settings.port, me, timing, drive, peer).map_err(|e| {
@@ -236,6 +242,8 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             end_session(m, c, "a new session was started");
             c.settings.last_join = Some(address.clone());
             c.settings.save(m);
+            // Console and phone actions may start a session without opening the menu.
+            crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
             let (drive, timing) = link();
             let s = Session::join_punch(addr, DEFAULT_PORT, me, timing, drive).map_err(|e| {
@@ -405,7 +413,11 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 }
                 return c.team.loot.command(args, me, world::money(m, me));
             }
-            c.features.all().into_iter().find_map(|f| f.command(&words)).unwrap_or_else(|| Err(USAGE.to_owned()))
+            let result = c.features.all().into_iter().find_map(|f| f.command(&words)).unwrap_or_else(|| Err(USAGE.to_owned()));
+            if result.is_ok() {
+                crate::feature::save_kept(m, &c.features, &mut c.kept);
+            }
+            result
         }
         Action::SafeReport => crate::report::safe_report(c),
         Action::Dump => {

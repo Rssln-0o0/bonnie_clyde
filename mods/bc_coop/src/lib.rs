@@ -191,11 +191,8 @@ fn coop() -> MutexGuard<'static, Option<Coop>> {
     COOP.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn main(m: Mod) {
-    let settings = Settings::load(&m);
-    let path = debug::open(&m, settings.log_level);
-    debug::install_panic_hook();
-    let c = Coop {
+fn new_coop(settings: Settings) -> Coop {
+    Coop {
         roam: roam::Roam::default(),
         monitor: monitor::Monitor::default(),
         settings,
@@ -240,8 +237,14 @@ fn main(m: Mod) {
         auto: autotest::AutoTest::default(),
         auto_events: Vec::new(),
         auto_wants: Vec::new(),
-    };
-    let mut c = c;
+    }
+}
+
+fn main(m: Mod) {
+    let settings = Settings::load(&m);
+    let path = debug::open(&m, settings.log_level);
+    debug::install_panic_hook();
+    let mut c = new_coop(settings);
     c.kept = feature::load_kept(&m, &mut c.features);
     header(&m, &c);
     c.auto = autotest::AutoTest::load(&m);
@@ -296,6 +299,10 @@ fn version() -> String {
 }
 
 fn start_session(c: &mut Coop, s: Session) {
+    c.last_send = None;
+    c.last_role_check = None;
+    c.latch.interrupt();
+    c.perf = Perf::default();
     c.session = Some(s);
     c.monitor = monitor::Monitor::default();
     c.counts_at_start = debug::counts();
@@ -345,6 +352,10 @@ fn end_session(m: &Mod, c: &mut Coop, why: &str) {
     let me = game::player_ped(m);
     c.partner.remove(m, me);
     c.team.reset(m, me);
+    c.me_state = None;
+    c.me_seen = None;
+    c.last_send = None;
+    c.perf = Perf::default();
     for f in c.features.all() {
         f.reset(m, me);
     }
@@ -360,15 +371,31 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
     {
         let mut guard = coop();
         let Some(c) = guard.as_mut() else { return };
-        c.perf.tick();
-        let started = Instant::now();
-        if let Some(s) = &c.session {
-            s.poll();
-        }
         let input_owned = menu.is_open() || typing.is_some() || m.key_pressed(c.settings.menu_key)
             || (m.pad_down(larp_mod_api::pad::RIGHT_SHOULDER) && m.pad_pressed(larp_mod_api::pad::LEFT));
-        frame(m, c, input_owned);
-        auto_frame(m, c);
+        let mark_pressed = !input_owned && m.key_pressed(c.settings.mark_key);
+        let active = c.session.is_some() || c.auto.active() || c.selftest.is_some() || c.phone.probing();
+        let phone_tick = c.phone.needs_tick(c.settings.phone_app);
+        if !active {
+            // Only jobs explicitly requested or left over from disconnect can
+            // call game natives in the background. Never scan story scripts here.
+            offline_jobs(m, &mut c.features);
+            if !input_owned && !mark_pressed && !phone_tick {
+                return;
+            }
+            if input_owned && c.last_role_check.is_none_or(|t| t.elapsed() >= ROLE_EVERY) {
+                refresh_role(m, c, game::player_ped(m));
+            }
+        }
+        let started = active.then(Instant::now);
+        if active {
+            c.perf.tick();
+            if let Some(s) = &c.session {
+                s.poll();
+            }
+            frame(m, c, input_owned);
+            auto_frame(m, c);
+        }
         for want in std::mem::take(&mut c.auto_wants) {
             match want {
                 autotest::Want::Host => actions.push(Action::Host { port: None, code: None }),
@@ -388,8 +415,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
                 }
             }
         }
-        c.perf.work(started.elapsed().as_secs_f32() * 1000.0);
-        if !input_owned && m.key_pressed(c.settings.mark_key) {
+        if mark_pressed {
             actions.push(Action::Mark(String::new()));
         }
         match typing {
@@ -435,15 +461,24 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
                 }
             }
         }
-        let status = status_short(c);
-        let free = c.me_state.as_ref().is_some_and(|s| s.activity == coop_net::activity::FREE && !s.scene && !s.dead);
-        c.phone.tick(m, menu, c.settings.phone_app, c.settings.phone_screen, &status, free);
+        if input_owned || menu.is_open() || c.auto.active() {
+            feature::save_kept(m, &c.features, &mut c.kept);
+        }
+        if phone_tick {
+            let status = status_short(c);
+            let free = c.me_state.as_ref().is_some_and(|s| s.activity == coop_net::activity::FREE && !s.scene && !s.dead);
+            c.phone.tick(m, menu, c.settings.phone_app, c.settings.phone_screen, &status, free);
+        }
         // Navigation reads raw keys and controller state first. Consume the
         // closing press as well, then let the game resume on its next tick.
         if input_owned || menu.is_open() || typing.is_some() {
             phone::block_gameplay(m);
         }
         phone_choices = c.phone.take_choices();
+        // Include menu, input capture and phone work in the measured tick.
+        if let Some(started) = started {
+            c.perf.work(started.elapsed().as_secs_f32() * 1000.0);
+        }
     }
     // run() locks Coop itself. Dispatch only after releasing the tick guard.
     for choice in phone_choices {
@@ -562,12 +597,36 @@ fn learn_police_car(m: &Mod, c: &mut Coop, me: larp_mod_api::Guid) {
     m.notify("co-op: saved this police car for the field test", 4000);
 }
 
+fn offline_jobs(m: &Mod, features: &mut feature::Features) {
+    let cleanup = features.crowd.cleanup_pending();
+    let probe = features.probe.pending();
+    if cleanup || probe {
+        let me = game::player_ped(m);
+        if cleanup { features.crowd.idle(m, me); }
+        if probe { features.probe.idle(m, me); }
+    }
+    if features.savesync.offline_due() {
+        features.savesync.idle(m, None);
+    }
+}
+
+fn refresh_role(m: &Mod, c: &mut Coop, me: Option<larp_mod_api::Guid>) {
+    c.last_role_check = Some(Instant::now());
+    let role = c.settings.role.or_else(|| me.and_then(|p| world::model_of(m, p)).and_then(sync::role_of_model));
+    if role != c.role {
+        dlog!(Info, "state", "playing {:?} now ({})", role, if c.settings.role.is_some() { "chosen" } else { "from the player's model" });
+        c.role = role;
+        if let Some(s) = &c.session {
+            s.set_role(role);
+        }
+    }
+}
+
 fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     if !c.natives_checked {
         c.natives_checked = true;
         check_natives(m, c);
     }
-    feature::save_kept(m, &c.features, &mut c.kept);
     let me = game::player_ped(m);
     if c.had_player != Some(me.is_some()) {
         c.had_player = Some(me.is_some());
@@ -576,18 +635,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     let local_scene = world::watching_scene(m);
     c.local_scene = local_scene;
 
-    // Which protagonist this game plays: chosen, or read from its model.
     if c.last_role_check.is_none_or(|t| t.elapsed() >= ROLE_EVERY) {
-        c.last_role_check = Some(Instant::now());
-        let from_model = me.and_then(|p| world::model_of(m, p)).and_then(sync::role_of_model);
-        let role = c.settings.role.or(from_model);
-        if role != c.role {
-            dlog!(Info, "state", "playing {:?} now ({})", role, if c.settings.role.is_some() { "chosen" } else { "from the player's model" });
-            c.role = role;
-            if let Some(s) = &c.session {
-                s.set_role(role);
-            }
-        }
+        refresh_role(m, c, me);
     }
 
     c.team.configure(c.settings.down_health, Duration::from_secs(u64::from(c.settings.bleed_out_secs)));
@@ -597,8 +646,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.selftest = None;
     }
 
-    // This player's state, for sending and for the log. Shots and the aim
-    // point are caught every frame.
+    // Only live sessions and explicit tests reach this path.
     if let Some(p) = me {
         if local_scene || c.team.downed() {
             c.latch.interrupt();

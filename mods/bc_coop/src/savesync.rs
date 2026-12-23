@@ -1454,6 +1454,10 @@ impl SaveSync {
         }
     }
     /// After the load had time: how to check it.
+    pub(crate) fn offline_due(&self) -> bool {
+        self.undo_now || matches!(&self.state, Guest::Loading { at, .. } if at.elapsed() >= LOAD_TAKES)
+    }
+
     fn after_load(&mut self, m: &Mod) {
         if let Guest::Loading { at, from } = &self.state
             && at.elapsed() >= LOAD_TAKES

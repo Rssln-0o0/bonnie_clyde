@@ -111,14 +111,20 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// Once a tick (under ViceHook): watches the natives once, logs the
-    /// calls seen, and paints the id of the moment while the test runs.
-    pub fn tick(&mut self, m: &Mod, phone_open: Option<bool>) {
+    /// Render-target hooks are only needed after an explicit glass test request.
+    fn arm(&mut self) {
         if self.watching.is_none() {
             let ok: Vec<&str> = WATCHED.iter().filter(|(id, _)| vicehook::watch_native(*id, on_call)).map(|(_, name)| *name).collect();
             dlog!(Info, "glass", "watching the scripts' render-target calls: {} of {} ({})", ok.len(), WATCHED.len(), ok.join(", "));
             self.watching = Some(!ok.is_empty());
         }
+    }
+
+    pub fn armed(&self) -> bool {
+        self.watching == Some(true)
+    }
+
+    pub fn tick(&mut self, m: &Mod, phone_open: Option<bool>) {
         let seen: Vec<Seen> = calls().drain(..).collect();
         for s in seen {
             self.take(s, phone_open);
@@ -153,6 +159,7 @@ impl Glass {
     /// Starts the swap test: our own target on the phone in place of its
     /// own, painted, then the phone's put back. Err: why it can't.
     pub fn start(&mut self, m: &Mod) -> Result<String, String> {
+        self.arm();
         if self.test.is_some() {
             // A press can arrive twice; the first one's test goes on.
             return Ok("the phone screen test is running: watch the phone".into());

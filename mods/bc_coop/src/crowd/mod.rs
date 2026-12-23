@@ -752,6 +752,10 @@ impl Crowd {
     }
 
     /// On the host: whether its street is offered (`WorldState::crowd`).
+    pub(crate) fn cleanup_pending(&self) -> bool {
+        !self.orphans.is_empty() || self.thinned || !self.copies.is_empty() || !self.host.tracked.is_empty()
+    }
+
     pub fn sharing(&self) -> bool {
         self.roam.unwrap_or(self.on)
     }

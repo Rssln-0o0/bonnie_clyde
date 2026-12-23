@@ -20,7 +20,15 @@ One player hosts. The other joins by address. Take Jason and Lucia out for a dri
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
 > [!WARNING]
-> **0.1.0 is experimental and uses protocol 9.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+> **0.1.1 is experimental and uses protocol 9.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+
+## 0.1.1 performance changes
+
+With no session and the menu closed, the mod listens for shortcuts and skips normal game-state sampling. Explicit tests and post-session cleanup can still run. A newly attached controller may take up to half a second to register.
+
+The experimental VISE phone app is off on each launch, including upgrades. Enable it under **Advanced → Settings and controls → VISE phone app (this launch)**. Restart the game to unload phone watchers after testing. The regular menu works without the phone.
+
+See [release notes and performance test steps](RELEASE.md). Please compare the same route with the plugin disabled and enabled before hosting. In-game frame rates still need validation.
 
 ## What to try
 

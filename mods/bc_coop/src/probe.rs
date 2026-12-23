@@ -213,6 +213,10 @@ fn called(r: Option<&Result4>) -> &'static str {
 }
 
 impl Probe {
+    pub(crate) fn pending(&self) -> bool {
+        !self.queue.is_empty() || self.auto.is_some() || self.recount.is_some()
+    }
+
     fn run(&mut self, m: &Mod, me: Option<Guid>) {
         let Some(me) = me else {
             return;

@@ -78,12 +78,6 @@ extern "C" fn on_timer(_id: u64, _args: *const u64, _argc: i32, _ret: *const u64
     announce_ours_from_here();
     coop_from_here();
     app_known_from_here();
-    // Test 56: the script a registration made from here belongs to.
-    let script = game_tls_field(QUEUE_FIELD)
-        .and_then(|t| word(t as usize + 8))
-        .and_then(|t| word(t as usize + 0x348))
-        .map_or(u64::MAX, |id| id & 0xffff_ffff);
-    TIMER_SCRIPT.store(script, Ordering::Relaxed);
 }
 
 /// Test 51: the live Settings object's handle slot + 1 (0 = nothing asked):
@@ -331,10 +325,6 @@ fn binding_of(key: u32) -> Option<(u64, u32, Option<u64>)> {
     }
     None
 }
-
-/// Test 56: the id of the script running now (TLS+0x1478 → [+8] → +0x348),
-/// as a registration made from here would record it.
-static TIMER_SCRIPT: AtomicU64 = AtomicU64::new(0);
 
 /// Test 53: what was shared, for the log.
 static SHARED_NOTE: Mutex<String> = Mutex::new(String::new());
@@ -1583,6 +1573,11 @@ pub struct UiBind {
 }
 
 impl UiBind {
+    #[cfg(test)]
+    pub(super) fn watch_attempted(&self) -> bool {
+        self.watching.is_some()
+    }
+
     pub fn tick(&mut self) {
         if self.watching.is_none() {
             let w: Vec<&str> = [
@@ -1644,10 +1639,9 @@ impl UiBind {
             dlog!(
                 Info,
                 "uibind",
-                "Test 56: map UiSettingsApp {:x?} UiCoopApp {:x?}; ours {ours:x?}; timer script {:#x}",
+                "Test 56: map UiSettingsApp {:x?} UiCoopApp {:x?}; ours {ours:x?}",
                 binding_of(SETTINGS_APP),
-                binding_of(COOP_APP),
-                TIMER_SCRIPT.load(Ordering::Relaxed)
+                binding_of(COOP_APP)
             );
         }
         let note = std::mem::take(&mut *ANNOUNCE_NOTE.lock().unwrap_or_else(PoisonError::into_inner));
