@@ -4,7 +4,7 @@ Building the mod, testing it (alone, unattended or with a partner), reading its 
 release. To play, see the [README](../README.md); for every feature and command, the
 [full guide](guide.md).
 
-The mod was called gta6coop, and its code still is: the crate, `gta6coop.asi`, the data folder and the
+The mod was called bc_coop, and its code still is: the crate, `bc_coop.asi`, the data folder and the
 logs. A renamed `.asi` would load beside an old one instead of replacing it, and lose its settings.
 
 - [Build](#build)
@@ -23,16 +23,16 @@ logs. A renamed `.asi` would load beside an old one instead of replacing it, and
 You need Windows, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 
 ```powershell
-cargo build --release -p gta6coop
+cargo build --release -p bc_coop
 ```
 
-The mod is `target\release\gta6coop.dll`. For VODKA and other larp forks that run plugins through ViceHook, copy it to `gta6coop.asi`: it's the same file, and the name decides how it starts.
+The mod is `target\release\bc_coop.dll`. For VODKA and other larp forks that run plugins through ViceHook, copy it to `bc_coop.asi`: it's the same file, and the name decides how it starts.
 
 ```powershell
-Copy-Item target\release\gta6coop.dll target\release\gta6coop.asi
+Copy-Item target\release\bc_coop.dll target\release\bc_coop.asi
 ```
 
-Beside it, `gta6coop.pdb` holds the line tables that let a crash report in the log name the file and line.
+Beside it, `bc_coop.pdb` holds the line tables that let a crash report in the log name the file and line.
 
 ## Testing each update
 
@@ -46,9 +46,9 @@ It builds the workspace, runs every test, runs clippy (any warning in `mods\` or
 
 Switches:
 
-- `-Install`: copies the release into the game. In VODKA's mods folder (`-VodkaMods`, default `E:\Gta6lol\New folder\VODKA\mods`) it becomes `gta6coop.asi`, with the `.pdb` beside it. The old one is kept as `gta6coop.asi.bak`. If `E:\Gta6lol\Larp\mods` exists (`-LarpMods`), it goes there as `gta6coop.dll`. It refuses while the game is running.
-- `-Log PATH` or `-LatestLog`: checks a game log, the given one or the newest in `<VodkaMods>\gta6coop\logs`. If the game crashed after that log began, it also shows the last crash from `crashes.log` (`-CrashLog`).
-- `-Bot`: starts `coop-bot host --crowd 12` (`-Crowd N`) in a new window, and prints what to do in the game: join `127.0.0.1`, watch the street, shoot one copy, drive fast for a minute, then leave. The bot's `tour` now also drives fast (`fast`) and goes quiet for 25 s like a loading screen.
+- `-Install`: copies the release into the game. In VODKA's mods folder (`-VodkaMods`, default `E:\Gta6lol\New folder\VODKA\mods`) it becomes `bc_coop.asi`, with the `.pdb` beside it. The old one is kept as `bc_coop.asi.bak`. If `E:\Gta6lol\Larp\mods` exists (`-LarpMods`), it goes there as `bc_coop.dll`. It refuses while the game is running.
+- `-Log PATH` or `-LatestLog`: checks a game log, the given one or the newest in `<VodkaMods>\bc_coop\logs`. If the game crashed after that log began, it also shows the last crash from `crashes.log` (`-CrashLog`).
+- `-Bot`: starts `bc_coop_bot host --crowd 12` (`-Crowd N`) in a new window, and prints what to do in the game: join `127.0.0.1`, watch the street, shoot one copy, drive fast for a minute, then leave. The bot's `tour` now also drives fast (`fast`) and goes quiet for 25 s like a loading screen.
 
 - `-Auto`: the unattended test, about 8 minutes with nobody at the keyboard. It installs the mod, starts the game and the bot, has the game host and the bot join, judges each step and closes the game.
 - `-AutoGuest`: the same the other way round: the bot hosts and the game joins, for what the guest shows of the host's world. `-BotDoor "HEX,X,Y,Z"` names a real door for the bot to open.
@@ -61,7 +61,7 @@ A typical round: `tools\test.ps1 -Install -Bot`, play, close the game, then `too
 The log checker also runs on its own:
 
 ```powershell
-python tools\check_log.py path\to\coop-....log [--since 2026-12-17T15:00:00Z] [--json]
+python tools\check_log.py path\to\bc_coop-....log [--since 2026-12-17T15:00:00Z] [--json]
 ```
 
 It lists:
@@ -80,22 +80,22 @@ It exits with 1 when something failed.
 
 ## Testing alone
 
-`coop-bot` is a fake second player. It speaks the mod's own link, so to the game it's just another player: it plays the other protagonist and moves around you, based on the positions your game sends it. It runs in a terminal on the same PC as the game.
+`bc_coop_bot` is a fake second player. It speaks the mod's own link, so to the game it's just another player: it plays the other protagonist and moves around you, based on the positions your game sends it. It runs in a terminal on the same PC as the game.
 
 ```powershell
-cargo build --release -p coop-bot
+cargo build --release -p bc_coop_bot
 ```
 
 **The game hosts and the bot joins.** This tests your partner's stand-in. In the game, open the menu (**F1** on VODKA) and host. Then run:
 
 ```powershell
-target\release\coop-bot.exe join
+target\release\bc_coop_bot.exe join
 ```
 
 **The bot hosts and the game joins.** This tests the guest's side: following the host's clock, spawning the host's character, and joining by typed address. Run this first, then pick **Join an address...** in the game menu and type `127.0.0.1`:
 
 ```powershell
-target\release\coop-bot.exe host --role jason --time 21:30
+target\release\bc_coop_bot.exe host --role jason --time 21:30
 ```
 
 Options:
@@ -197,7 +197,7 @@ Either player can stop it with **Stop the field test** in the same menu, or `mod
 
 **Not in it:** the shared wanted level (no native gives police stars in this build), money, friendly fire, catch-up after a cutscene, and a dropped link. Try those by hand.
 
-The coop-bot can't run the field test, because it needs a second copy of the game. It says so and stops the test. Use its `tour` instead.
+The bc_coop_bot can't run the field test, because it needs a second copy of the game. It says so and stops the test. Use its `tour` instead.
 
 ## Testing and logs
 
@@ -264,19 +264,19 @@ The log notes each of these as it happens. Please send it after trying them.
 | Path | What |
 |---|---|
 | `crates/coop-net` | The two-player link: protocol, handshake, keep-alive, time-outs. No game code, tested on its own (`cargo test -p coop-net`). |
-| `mods/gta6coop` | The mod: the entry point, the frame and its events (`lib.rs`), the `mod coop` commands (`commands.rs`), the menu (`menu.rs`), the settings and keys (`settings.rs`), the log's header, marks and dumps (`report.rs`), the partner's stand-in (`partner.rs`), what is sent and the host's world on the guest (`sync.rs`), the shared rules (`team.rs`), the newer features (`feature.rs` is their common interface; `together.rs` bring and catch up, `spectate.rs`, `story.rs` activity and character switches, `signals.rs` pings and lines, `share.rs` gifts, `wheel.rs` driver swap), the session report (`summary.rs`), the two-player field test (`fieldtest.rs`), the native self-test (`selftest.rs`), blips, name tags and the corner panel (`hud.rs`), the host's street on the guest (`crowd/`: `mod.rs` the feature, `host.rs` collecting and sending, `guest.rs` hiding the guest's own street and keeping the copies, `bubble.rs` the distance it shows within), the host's explosions, objects and pickups (`objects.rs`), fires (`objects/hazards.rs`), doors (`doors.rs`), what the guest asks the host to make (`asked.rs`), the unattended test (`autotest.rs`), swimming and fights (`moves.rs`), the host's save (`savesync.rs`), the host's story (`follow.rs`), the host's missions (`mission_sync.rs`), sending logs (`logshare.rs`), the Co-op app on the phone (`phone.rs`), game natives (`world.rs`, ported from SixM), the log (`debug.rs`), and running as a ViceHook plugin (`vicehook.rs`). |
+| `mods/bc_coop` | The mod: the entry point, the frame and its events (`lib.rs`), the `mod coop` commands (`commands.rs`), the menu (`menu.rs`), the settings and keys (`settings.rs`), the log's header, marks and dumps (`report.rs`), the partner's stand-in (`partner.rs`), what is sent and the host's world on the guest (`sync.rs`), the shared rules (`team.rs`), the newer features (`feature.rs` is their common interface; `together.rs` bring and catch up, `spectate.rs`, `story.rs` activity and character switches, `signals.rs` pings and lines, `share.rs` gifts, `wheel.rs` driver swap), the session report (`summary.rs`), the two-player field test (`fieldtest.rs`), the native self-test (`selftest.rs`), blips, name tags and the corner panel (`hud.rs`), the host's street on the guest (`crowd/`: `mod.rs` the feature, `host.rs` collecting and sending, `guest.rs` hiding the guest's own street and keeping the copies, `bubble.rs` the distance it shows within), the host's explosions, objects and pickups (`objects.rs`), fires (`objects/hazards.rs`), doors (`doors.rs`), what the guest asks the host to make (`asked.rs`), the unattended test (`autotest.rs`), swimming and fights (`moves.rs`), the host's save (`savesync.rs`), the host's story (`follow.rs`), the host's missions (`mission_sync.rs`), sending logs (`logshare.rs`), the Co-op app on the phone (`phone.rs`), game natives (`world.rs`, ported from SixM), the log (`debug.rs`), and running as a ViceHook plugin (`vicehook.rs`). |
 | `tools/test.ps1` | Builds, tests, lints and installs each update (see Testing each update). |
 | `tools/check_log.py` | Checks a game log for problems. |
 | `tools/release.ps1` | Bumps the version and optionally pushes for CI (see Making a release). |
 | `docs/` | The guides, test checklists, research notes on the game, and the repo's images. |
-| `crates/coop-bot` | A fake second player for testing alone (see Testing alone). |
+| `crates/bc_coop_bot` | A fake second player for testing alone (see Testing alone). |
 | `tools/merge_logs.py` | Merges the two players' logs into one timeline. |
 | `vendor/larp-mod-api` | Larp's mod API, copied unchanged from SixM. `TESTED.md` lists the natives known to work. |
 
 ## Tests
 
 ```powershell
-cargo test -p coop-net -p coop-bot -p gta6coop
+cargo test -p coop-net -p bc_coop_bot -p bc_coop
 ```
 
 These cover:

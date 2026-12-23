@@ -162,14 +162,14 @@ The `mod coop probe` commands try natives that the game's code only hints at. Wh
 
 ## On VODKA (ViceHook)
 
-With VISE, read `VODKA\gta6coop` for `mods\gta6coop` below.
+With VISE, read `VODKA\bc_coop` for `mods\bc_coop` below.
 
-- **F1** opens the menu (VODKA uses F5 to F10 itself, and Kerosene uses F2 to F4, F11 and F12). **Home** marks a moment. Change them with `menu_key` and `mark_key` in `mods\gta6coop\settings.txt`, for example `menu_key=F1` or `mark_key=End`.
+- **F1** opens the menu (VODKA uses F5 to F10 itself, and Kerosene uses F2 to F4, F11 and F12). **Home** marks a moment. Change them with `menu_key` and `mark_key` in `mods\bc_coop\settings.txt`, for example `menu_key=F1` or `mark_key=End`.
 - There's no console, so everything is in the menu. **Join an address...**, **Your name** and **Session code** open a field to type into: Enter to accept, Esc to cancel.
 - **Type a command...** in the menu takes any command from the table below, without the `mod coop` (for example `probe clothes`). Its answer shows as a notice and in the log, and the field offers your last command again next time.
 - The link is read once a frame. A loading screen pauses it, so a partner is only dropped after 2 minutes of silence (12 s under larp).
 - Insert (ViceHook's hot reload) ends the session. The stand-in stays in the world until the game clears it, because natives can't be called while a plugin unloads.
-- `ViceHook.log` in `mods` records whether `gta6coop.asi` loaded. The mod's own log is in `mods\gta6coop\logs`.
+- `ViceHook.log` in `mods` records whether `bc_coop.asi` loaded. The mod's own log is in `mods\bc_coop\logs`.
 
 On Larp you can copy a new build over the old one while the game runs, and Larp swaps it within a second or so.
 
@@ -177,7 +177,7 @@ On Larp you can copy a new build over the old one while the game runs, and Larp 
 
 With [VISE](https://github.com/letilav0/VISE) installed (the VI Script Extender, which [FruitBowl](https://github.com/lethaltoast/FruitBowl) also uses), the co-op menu is an app on the game's phone:
 
-1. Take out the phone. The home screen has a **Co-op** tile: two neon players and a pad (`mods/gta6coop/assets/phone_icon.png`).
+1. Take out the phone. The home screen has a **Co-op** tile: two neon players and a pad (`mods/bc_coop/assets/phone_icon.png`).
 2. Open it. The co-op menu fills the phone's screen, with your session in the bar along its top. Up and Down move, Left and Right change a value, Enter acts, as in the F1 menu.
 3. **Backspace** at the top of the menu goes back to the phone's home screen. Putting the phone away closes the app.
 
@@ -194,7 +194,7 @@ To install VISE on VODKA:
 1. Close the game and the launcher.
 2. Download `VISE-Runner-Bundle-*-windows-x64.zip` from [VISE's releases](https://github.com/letilav0/VISE/releases/latest), extract it, and run `Install-VISE.cmd /install "<VODKA folder>" --no-trainer` (leave out `--no-trainer` for VISE's own trainer menu on Insert). It puts `xinput1_4.dll`, `vise_core.dll`, its own `ViceHook.dll`, `vise.ini`, `plugins\` and `scripts\` beside `vodka.exe`.
 3. Move the old `mods\ViceHook.dll` out of `mods` (for example to `mods_disabled_external\`), so only VISE's ViceHook loads.
-4. Move `gta6coop.asi` and `gta6coop.pdb` from `mods` into `plugins`. The mod's settings and logs then live in `VODKA\gta6coop\` (beside VISE's `ViceHook.dll`): copy `mods\gta6coop\settings.txt` there to keep your settings.
+4. Move `bc_coop.asi` and `bc_coop.pdb` from `mods` into `plugins`. The mod's settings and logs then live in `VODKA\bc_coop\` (beside VISE's `ViceHook.dll`): copy `mods\bc_coop\settings.txt` there to keep your settings.
 
 `tools\test.ps1 -Install` sees `vise_core.dll` and installs into `plugins` by itself. The mod finds `vise_core.dll` in the game by itself. Its log says what it found (lines from `phone`), and why there's no tile when there isn't one. VISE's own log is `vise.log` beside `vodka.exe`.
 

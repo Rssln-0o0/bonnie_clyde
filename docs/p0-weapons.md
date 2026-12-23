@@ -1,4 +1,4 @@
-# Free-roam weapons on protocol 8
+# Free-roam weapons on protocol 9
 
 This source revision supersedes the early P0 package. That archive lacks the changes below. Keep both players on the same revision for the eventual integrated test.
 

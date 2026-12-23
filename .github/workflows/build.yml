@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p gta6coop -p coop-bot
+      - run: cargo build --release --locked -p bc_coop -p bc_coop_bot
       - name: Package experimental build
         id: package
         shell: pwsh
@@ -44,10 +44,10 @@ jobs:
             $name += "-" + $env:GITHUB_SHA.Substring(0,7)
           }
           New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/release/gta6coop.dll dist/gta6coop.asi
-          Copy-Item target/release/gta6coop.pdb,target/release/coop-bot.exe dist/
+          Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
+          Copy-Item target/release/bc_coop_bot.exe dist/
           Copy-Item README.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
-          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/gta6coop/assets/FONT-LICENSE dist/
+          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/bc_coop/assets/FONT-LICENSE dist/
           "name=$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:

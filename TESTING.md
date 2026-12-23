@@ -1,6 +1,6 @@
 # The core co-op test (15 minutes, two players)
 
-For the world-sync features of protocol 8 (fires, NPC aim, car detail, doors, rain), see
+For the world-sync features of protocol 9 (fires, NPC aim, car detail, doors, rain), see
 [docs/testing-world-sync.md](docs/testing-world-sync.md).
 
 This checks the MVP: the part of the mod that's on by default. The switches under Co-op menu > **Experimental** stay off for this test (the street copies, explosions, objects, the story companion, the host's save, and notices when a script starts in one game). Those have their own checklist in [docs/testing-experimental.md](docs/testing-experimental.md). The guest still gets one notice when the host starts or ends a story mission.
@@ -13,7 +13,7 @@ Press **Home** (VODKA) or **F8** (Larp), or the menu's **Mark a bug moment**, th
 tools\test.ps1 -Auto -CloseGame
 ```
 
-This builds, tests and installs the mod, then starts the game and `coop-bot` without the launcher. The mod sees a one-shot `autotest.txt` in its data folder, waits until you're standing in the world, and hosts. The bot joins and runs its tour of every co-op feature (about 5 minutes). The mod judges each step: is the stand-in there and following, do the bot's jumps, aim, shots, health, stars, signals, gifts and asks come through, does the car copy glide, does the stand-in survive the bot's silence. Then the script closes the game, checks the game's log for crashes and frame gaps, and merges it with the bot's log (`bot-logs\auto-merged.log`). One PASS/FAIL table at the end; exit code 0 or 1, so it can run on a schedule.
+This builds, tests and installs the mod, then starts the game and `bc_coop_bot` without the launcher. The mod sees a one-shot `autotest.txt` in its data folder, waits until you're standing in the world, and hosts. The bot joins and runs its tour of every co-op feature (about 5 minutes). The mod judges each step: is the stand-in there and following, do the bot's jumps, aim, shots, health, stars, signals, gifts and asks come through, does the car copy glide, does the stand-in survive the bot's silence. Then the script closes the game, checks the game's log for crashes and frame gaps, and merges it with the bot's log (`bot-logs\auto-merged.log`). One PASS/FAIL table at the end; exit code 0 or 1, so it can run on a schedule.
 
 It can't check what only a person sees (does it look right?), and it skips riding along, which needs a driver. It never replaces the two-player test below. `-CloseGame` closes a game you left running, with any unsaved progress. While the game loads, the script brings its window to the front every few seconds and presses Enter, to get past the ACCOUNT PICKER / PLAYER screen. It stops once the mod says you're in the world, so don't type elsewhere until then (`-NoEnter` turns this off).
 

@@ -1,7 +1,7 @@
 """Draws the Co-op phone app as the mod lays it out, to look at without the game.
 
-    $env:GTA6COOP_DUMP = "$env:TEMP\\phone_ops.txt"
-    cargo test -p gta6coop the_phone_app_stays_on_the_glass
+    $env:BC_COOP_DUMP = "$env:TEMP\\phone_ops.txt"
+    cargo test -p bc_coop the_phone_app_stays_on_the_glass
     python tools\\preview_phone_app.py $env:TEMP\\phone_ops.txt preview.png
 
 The test writes the drawing (a 3440x1440 window, the phone at
@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 W, H = 3440, 1440
 FONTS = {0: "seguisb.ttf", 2: "bahnschrift.ttf", 3: "bahnschrift.ttf"}
-ICON = Path(__file__).resolve().parent.parent / "mods" / "gta6coop" / "assets" / "phone_icon.png"
+ICON = Path(__file__).resolve().parent.parent / "mods" / "bc_coop" / "assets" / "phone_icon.png"
 
 
 def colour(v):

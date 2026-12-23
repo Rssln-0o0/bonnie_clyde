@@ -2,7 +2,7 @@
 
 These are off by default since the core MVP (see [TESTING.md](../TESTING.md)). Turn each one on in the Co-op menu > **Experimental** on both games before its section. Note: the crowd copies stutter on VODKA (each copy holds the game about 0.4 s).
 
-A checklist for one session of about 30 to 45 minutes with a real partner. Most of the mod has only been tried against `coop-bot`, so this is what tells us what works in the game. Go through it in order; each part says what to look for, and the log records the rest.
+A checklist for one session of about 30 to 45 minutes with a real partner. Most of the mod has only been tried against `bc_coop_bot`, so this is what tells us what works in the game. Go through it in order; each part says what to look for, and the log records the rest.
 
 ## Before you start (both players)
 

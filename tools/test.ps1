@@ -13,19 +13,19 @@ Steps:
   test          cargo test --workspace
   clippy        cargo clippy --workspace --all-targets: any warning in mods\
                 or crates\ fails (vendor\ is not ours)
-  release       cargo build --release -p gta6coop -p coop-bot
+  release       cargo build --release -p bc_coop -p bc_coop_bot
   check_log     python tools\check_log.py --selftest
   install       (-Install) copies the release into VODKA and Larp
   log           (-Log PATH or -LatestLog) checks a game log, and shows the
                 last crash from the crash log if it came after the log began
-  bot           (-Bot) starts coop-bot hosting with a crowd, in a new window
+  bot           (-Bot) starts bc_coop_bot hosting with a crowd, in a new window
   auto          (-Auto) the unattended test, nobody at the keyboard: installs,
-                asks the mod for a test (autotest.txt), starts coop-bot
+                asks the mod for a test (autotest.txt), starts bc_coop_bot
                 --auto and the game as the VODKA launcher would, waits for
                 the mod's verdict (autotest-result.txt), closes the game,
                 then checks the game's log and merges it with the bot's.
                 With -CloseGame it first closes a game left running.
-  autoguest     (-AutoGuest) the same, the other way round: coop-bot hosts and
+  autoguest     (-AutoGuest) the same, the other way round: bc_coop_bot hosts and
                 the game joins it, for what the guest shows of the host's
                 world (street, missions, fires, doors, weather)
   phoneprobe    (-PhoneProbe) the unattended phone probe: installs, asks the
@@ -39,7 +39,7 @@ Steps:
 tools\test.ps1
 tools\test.ps1 -Install
 tools\test.ps1 -LatestLog
-tools\test.ps1 -Log "E:\Gta6lol\New folder\VODKA\mods\gta6coop\logs\coop-20261217-142648.log"
+tools\test.ps1 -Log "E:\Gta6lol\New folder\VODKA\mods\bc_coop\logs\bc_coop-20261217-142648.log"
 tools\test.ps1 -Install -Bot
 tools\test.ps1 -Auto -CloseGame
 tools\test.ps1 -AutoGuest
@@ -48,17 +48,17 @@ tools\test.ps1 -PhoneProbe -CloseGame
 param(
     # Copy the release build into the game folders.
     [switch]$Install,
-    # The VODKA mods folder (gta6coop.asi goes here; with VISE, in plugins beside it).
+    # The VODKA mods folder (bc_coop.asi goes here; with VISE, in plugins beside it).
     [string]$VodkaMods = "E:\Gta6lol\New folder\VODKA\mods",
-    # The Larp mods folder (gta6coop.dll goes here, if the folder exists).
+    # The Larp mods folder (bc_coop.dll goes here, if the folder exists).
     [string]$LarpMods = "E:\Gta6lol\Larp\mods",
     # Check this game log.
     [string]$Log = "",
-    # Check the newest coop-*.log in the mod's logs folder.
+    # Check the newest bc_coop-*.log in the mod's logs folder.
     [switch]$LatestLog,
     # The game's crash log.
     [string]$CrashLog = "E:\Gta6lol\VODKA\data\7952987A\crashes.log",
-    # Start coop-bot hosting with a crowd, for a run in the game.
+    # Start bc_coop_bot hosting with a crowd, for a run in the game.
     [switch]$Bot,
     # How big the bot's crowd is.
     [int]$Crowd = 12,
@@ -92,11 +92,11 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 # With VISE installed beside vodka.exe, the mod lives in VISE's plugins
-# folder and keeps its settings and logs in a gta6coop folder beside
+# folder and keeps its settings and logs in a bc_coop folder beside
 # ViceHook.dll, which is then beside vodka.exe too.
 $vodkaRoot = Split-Path -Parent $VodkaMods
 $vodkaVise = Join-Path $vodkaRoot "vise_core.dll"
-$dataDir = if (Test-Path $vodkaVise) { Join-Path $vodkaRoot "gta6coop" } else { Join-Path $VodkaMods "gta6coop" }
+$dataDir = if (Test-Path $vodkaVise) { Join-Path $vodkaRoot "bc_coop" } else { Join-Path $VodkaMods "bc_coop" }
 
 $results = New-Object System.Collections.Generic.List[object]
 function Add-Result([string]$Step, [string]$Result, [string]$Note) {
@@ -212,10 +212,10 @@ if ($r.Code -ne 0) {
 
 # ---------------------------------------------------------------- release
 
-$r = Invoke-Step "cargo" @("build", "--release", "-p", "gta6coop", "-p", "coop-bot")
+$r = Invoke-Step "cargo" @("build", "--release", "-p", "bc_coop", "-p", "bc_coop_bot")
 $releaseOk = $r.Code -eq 0
 if ($releaseOk) {
-    Add-Result "release" "PASS" "target\release\gta6coop.dll, coop-bot.exe"
+    Add-Result "release" "PASS" "target\release\bc_coop.dll, bc_coop_bot.exe"
 } else {
     Add-Result "release" "FAIL" "cargo build --release failed"
 }
@@ -244,31 +244,31 @@ if ($Install) {
     } elseif ($running.Count -gt 0) {
         Add-Result "install" "FAIL" ("the game is running ({0}): close it first, its files are in use" -f (($running | Select-Object -Unique) -join ", "))
     } else {
-        $dll = Join-Path $root "target\release\gta6coop.dll"
-        $pdb = Join-Path $root "target\release\gta6coop.pdb"
+        $dll = Join-Path $root "target\release\bc_coop.dll"
+        $pdb = Join-Path $root "target\release\bc_coop.pdb"
         $notes = New-Object System.Collections.Generic.List[string]
         $ok = $true
         try {
             if (-not (Test-Path $VodkaMods)) { throw "no VODKA mods folder at $VodkaMods (-VodkaMods)" }
             # With VISE, plugins go in its plugins folder, on its ViceHook.
             $into = if (Test-Path $vodkaVise) { Join-Path $vodkaRoot "plugins" } else { $VodkaMods }
-            $asi = Join-Path $into "gta6coop.asi"
+            $asi = Join-Path $into "bc_coop.asi"
             if (Test-Path $asi) { Copy-Item $asi "$asi.bak" -Force -ErrorAction Stop }
             Copy-Item $dll $asi -Force -ErrorAction Stop
-            if (Test-Path $pdb) { Copy-Item $pdb (Join-Path $into "gta6coop.pdb") -Force -ErrorAction Stop }
+            if (Test-Path $pdb) { Copy-Item $pdb (Join-Path $into "bc_coop.pdb") -Force -ErrorAction Stop }
             if ((Test-Path $vodkaVise) -and (Test-Path (Join-Path $VodkaMods "ViceHook.dll"))) {
                 $notes.Add("WARNING: mods\ViceHook.dll is back beside VISE; move it to mods_disabled_external")
             }
-            $notes.Add("VODKA: $asi (old one in gta6coop.asi.bak)")
+            $notes.Add("VODKA: $asi (old one in bc_coop.asi.bak)")
         } catch {
             $ok = $false
             $notes.Add("VODKA: $_")
         }
         if (Test-Path $LarpMods) {
             try {
-                Copy-Item $dll (Join-Path $LarpMods "gta6coop.dll") -Force -ErrorAction Stop
-                if (Test-Path $pdb) { Copy-Item $pdb (Join-Path $LarpMods "gta6coop.pdb") -Force -ErrorAction Stop }
-                $notes.Add("Larp: $LarpMods\gta6coop.dll")
+                Copy-Item $dll (Join-Path $LarpMods "bc_coop.dll") -Force -ErrorAction Stop
+                if (Test-Path $pdb) { Copy-Item $pdb (Join-Path $LarpMods "bc_coop.pdb") -Force -ErrorAction Stop }
+                $notes.Add("Larp: $LarpMods\bc_coop.dll")
             } catch {
                 $ok = $false
                 $notes.Add("Larp: $_")
@@ -347,7 +347,7 @@ public static class CoopShot {
 
 $autoBotLog = $null
 if ($Auto) {
-    $botExe = Join-Path $root "target\release\coop-bot.exe"
+    $botExe = Join-Path $root "target\release\bc_coop_bot.exe"
     $cfgPath = Join-Path $env:APPDATA "app.skuza.vodka\launcher-config.json"
     $vodkaExe = Join-Path $vodkaRoot "vodka.exe"
     $installed = @($results | Where-Object { $_.Step -eq "install" -and $_.Result -eq "PASS" }).Count -gt 0
@@ -401,7 +401,7 @@ if ($Auto) {
         if ($AutoGuest) {
             $door = $BotDoor
             if (-not $door) {
-                foreach ($l in (Get-ChildItem -Path $botLogs -Filter "coop-bot-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+                foreach ($l in (Get-ChildItem -Path $botLogs -Filter "bc_coop_bot-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
                     $hit = Select-String -Path $l.FullName -Pattern 'a door: model ([0-9a-f]{16}) at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)' | Select-Object -First 1
                     if ($hit) { $door = ($hit.Matches[0].Groups[1..4] | ForEach-Object { $_.Value }) -join ","; break }
                 }
@@ -451,7 +451,7 @@ if ($Auto) {
             Start-Sleep -Seconds 5
             if (Test-Path $resultFile) { $outcome = "result"; break }
             if (-not $inWorld) {
-                $modLog = Get-ChildItem -Path $modLogs -Filter "coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                $modLog = Get-ChildItem -Path $modLogs -Filter "bc_coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                 if ($modLog -and (Select-String -Path $modLog.FullName -SimpleMatch -Quiet -Pattern "this player stands in the world")) {
                     $inWorld = $true
                     Write-Host "  the player stands in the world: no more Enter presses"
@@ -480,7 +480,7 @@ if ($Auto) {
             if ($null -ne $kept[$p]) { [IO.File]::WriteAllBytes($p, $kept[$p]) } else { Remove-Item -Path $p -ErrorAction SilentlyContinue }
         }
 
-        $autoBotLog = Get-ChildItem -Path $botLogs -Filter "coop-bot-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $autoBotLog = Get-ChildItem -Path $botLogs -Filter "bc_coop_bot-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $botCode = if ($botProc.HasExited) { $botProc.ExitCode } else { "killed" }
         switch ($outcome) {
             "result" {
@@ -601,7 +601,7 @@ if ($PhoneProbe) {
                 }
             }
             if (-not $inWorld) {
-                $modLog = Get-ChildItem -Path $modLogs -Filter "coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                $modLog = Get-ChildItem -Path $modLogs -Filter "bc_coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                 if ($modLog -and (Select-String -Path $modLog.FullName -Quiet -Pattern "phoneprobe +ok the player stood in the world")) {
                     $inWorld = $true
                     Write-Host "  the player stands in the world: the probe is running"
@@ -636,7 +636,7 @@ if ($PhoneProbe) {
         }
         if (-not $logPath -and $modLog) { $logPath = $modLog.FullName }
         if (-not $logPath) {
-            $newest = Get-ChildItem -Path $modLogs -Filter "coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $newest = Get-ChildItem -Path $modLogs -Filter "bc_coop-*.log" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($newest) { $logPath = $newest.FullName }
         }
         if ($logPath -and (Test-Path $logPath)) {
@@ -652,11 +652,11 @@ if ($PhoneProbe) {
 
 if ($LatestLog -and -not $Log) {
     $logs = Join-Path $dataDir "logs"
-    $newest = Get-ChildItem -Path $logs -Filter "coop-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $newest = Get-ChildItem -Path $logs -Filter "bc_coop-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($newest) {
         $Log = $newest.FullName
     } else {
-        Add-Result "log" "FAIL" "no coop-*.log in $logs"
+        Add-Result "log" "FAIL" "no bc_coop-*.log in $logs"
     }
 }
 if ($Log) {
@@ -707,13 +707,13 @@ if ($Auto -and $Log -and $autoBotLog -and (Test-Path $Log)) {
 # ---------------------------------------------------------------- bot
 
 if ($Bot) {
-    $exe = Join-Path $root "target\release\coop-bot.exe"
+    $exe = Join-Path $root "target\release\bc_coop_bot.exe"
     if (-not (Test-Path $exe)) {
         Add-Result "bot" "FAIL" "no $exe (the release build failed?)"
     } else {
         $botLogs = Join-Path $root "bot-logs"
         Start-Process -FilePath $exe -ArgumentList @("host", "--crowd", "$Crowd", "--log", "`"$botLogs`"") -WorkingDirectory $root
-        Add-Result "bot" "STARTED" "coop-bot host --crowd $Crowd in a new window (log in bot-logs)"
+        Add-Result "bot" "STARTED" "bc_coop_bot host --crowd $Crowd in a new window (log in bot-logs)"
         Write-Host ""
         Write-Host "In the game:" -ForegroundColor Cyan
         Write-Host "  1. Load your save and stand somewhere with people and traffic about."

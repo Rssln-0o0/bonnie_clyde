@@ -1,6 +1,6 @@
 # Testing world sync with a real partner (about 45 minutes)
 
-This checks protocol 8, everything in [world-sync.md](world-sync.md): the guest's explosions and fires
+This checks protocol 9, everything in [world-sync.md](world-sync.md): the guest's explosions and fires
 going to the host, the host's fires, NPC aim and shots, car doors/tyres/windows, ped tasks, rain and
 wind, and doors. Much of it has
 run in the game against the bot (23 December 2026, see [try-next.md](try-next.md)), none of it yet
@@ -14,7 +14,7 @@ The host is **H**, the guest is **G**.
 1. **Back up your story save** in a slot you don't mind losing. Steps below call natives nobody has
    tried in this build, and the owned-explosion call is new.
 2. Install the same build on both PCs: `tools\test.ps1 -Install` (or the release zip). The menu's top
-   lines show the version, and both must match. Protocol 8 refuses an older build, and the notice
+   lines show the version, and both must match. Protocol 9 refuses an older build, and the notice
    says so.
 3. Both: set the log to debug in the console: `mod coop log level debug`.
 4. Both on the **same Wi-Fi**. H: **Host a session**. The menu shows **Same network: join** with an
@@ -153,7 +153,7 @@ known crash in this build. Do the aiming checks first, then turn shots on.
 
 Both of you run `mod coop log send current` while still connected (it sends this session's log to
 your partner; after a crash and restart, `mod coop log send last` sends the one before), or
-copy the newest `coop-*.log` from the mod's data folder. With both logs on one PC:
+copy the newest `bc_coop-*.log` from the mod's data folder. With both logs on one PC:
 
 ```powershell
 python tools\merge_logs.py host.log guest.log

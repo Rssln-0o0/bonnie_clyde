@@ -1,4 +1,4 @@
-"""Writes mods/gta6coop/src/script_names.rs from a `hash<TAB>name` list (tools/rpf/name_scripts*.py)."""
+"""Writes mods/bc_coop/src/script_names.rs from a `hash<TAB>name` list (tools/rpf/name_scripts*.py)."""
 import re, sys
 MISSION = re.compile(r"^(airportheist|bankheist|billionaire|club(?!house)|coastguard|dealer|dirtdigger|dirtracer|"
     r"hangoutpartner|intro|keysboss|keysmodshop|gunshoptutorial|luciasmom|mechanicintro|money|motel|robber|"

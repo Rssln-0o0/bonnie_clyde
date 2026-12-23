@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vendor/larp-mod-api", "crates/coop-net", "crates/coop-bot", "mods/gta6coop"]
+members = ["vendor/larp-mod-api", "crates/coop-net", "crates/bc_coop_bot", "mods/bc_coop"]
 
 [workspace.package]
 version = "0.1.0"

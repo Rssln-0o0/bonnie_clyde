@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "coop-bot"
+name = "bc_coop_bot"
 version = "0.1.0"
 dependencies = [
  "coop-net",
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gta6coop"
+name = "bc_coop"
 version = "0.1.0"
 dependencies = [
  "coop-net",

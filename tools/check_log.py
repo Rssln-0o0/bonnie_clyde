@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Checks one gta6coop log (or a coop-bot log) after a test, and says what
+"""Checks one bc_coop log (or a bc_coop_bot log) after a test, and says what
 needs looking at.
 
-    python tools/check_log.py coop-20261217-142648.log
+    python tools/check_log.py bc_coop-20261217-142648.log
     python tools/check_log.py coop.log --since 2026-12-17T15:00:00Z --json
     python tools/check_log.py --selftest
 
@@ -416,7 +416,7 @@ def check(stream, since=None):
 # ---------------------------------------------------------------- self-test
 
 GOOD = """\
-2026-12-17T14:26:48.965Z +0.000 INFO  mod      gta6coop 0.2.0 (protocol 5), built 2026-12-17T14:13:41.000Z
+2026-12-17T14:26:48.965Z +0.000 INFO  mod      bc_coop 0.2.0 (protocol 5), built 2026-12-17T14:13:41.000Z
 2026-12-17T14:26:48.998Z +0.033 INFO  native   all 151 natives the mod uses are in this game build
 2026-12-17T14:26:48.999Z +0.035 DEBUG perf     0 ticks, 0.0 ms apart on average (worst 0 ms); mod work 0.00 ms average, worst 0.0 ms
 2026-12-17T14:26:49.062Z +0.098 INFO  story    GET_GAME_TIMER answers (true now; not yet confirmed in this build)
@@ -447,9 +447,9 @@ GOOD = """\
 """
 
 BAD = """\
-2026-12-17T10:00:00.000Z +0.000 INFO  mod      gta6coop 0.2.0 (protocol 6), built 2026-12-17T09:00:00.000Z
+2026-12-17T10:00:00.000Z +0.000 INFO  mod      bc_coop 0.2.0 (protocol 6), built 2026-12-17T09:00:00.000Z
 2026-12-17T10:00:00.010Z +0.010 WARN  native   2 of 151 natives are missing in this game build: FOO, BAR
-2026-12-17T10:00:01.000Z +1.000 ERROR panic    on thread "main": panicked at mods/gta6coop/src/crowd.rs:10:5:
+2026-12-17T10:00:01.000Z +1.000 ERROR panic    on thread "main": panicked at mods/bc_coop/src/crowd.rs:10:5:
                                                 | index out of bounds
                                                 | stack backtrace:
 2026-12-17T10:00:02.000Z +2.000 DEBUG perf     10 ticks, 500 ms apart on average (worst 4000 ms); mod work 1.00 ms average, worst 1500.0 ms
@@ -516,7 +516,7 @@ def selftest():
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Check a gta6coop log after a test.")
+    ap = argparse.ArgumentParser(description="Check a bc_coop log after a test.")
     ap.add_argument("log", nargs="?", help="the log file")
     ap.add_argument("--since", help="only lines at or after this UTC time (2026-12-17T15:00:00Z)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")

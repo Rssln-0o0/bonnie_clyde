@@ -1,4 +1,4 @@
-"""Writes mods/gta6coop/src/weather_names.rs from the weather names of weather.xml (one per line)."""
+"""Writes mods/bc_coop/src/weather_names.rs from the weather names of weather.xml (one per line)."""
 import sys
 def joaat(s):
     h = 0

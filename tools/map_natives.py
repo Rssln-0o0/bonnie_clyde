@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 API = ROOT / "vendor" / "larp-mod-api" / "src"
-MOD = ROOT / "mods" / "gta6coop" / "src"
+MOD = ROOT / "mods" / "bc_coop" / "src"
 OUT = ROOT / "docs" / "game-map.md"
 
 # A gap this big between handlers starts a new block.

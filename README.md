@@ -20,7 +20,7 @@ One player hosts. The other joins by address. Take Jason and Lucia out for a dri
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
 > [!WARNING]
-> **0.1.0 is an experimental target.** The combined changes still need build and gameplay validation. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+> **0.1.0 is experimental and uses protocol 9.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
 
 ## What to try
 
@@ -30,26 +30,26 @@ Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/Talon
 | Combat | Weapons, suppressor state, enemy targets and host-observed hits | Different shot sounds, missed damage or enemies ignoring one player |
 | Police chases | Wanted information, nearby officers and pursuit vehicles | Each game can still dispatch its own police |
 | Shops, camps and outposts | Broken objects, emptied containers and pickups | Scripted safes and simultaneous looting can diverge |
-| Fencing | Combined loot totals and a matching partner payment | Manual entry required. A wallet change cannot identify a Buck Me transaction with certainty |
+| Fencing | Manual shared totals and optional partner credit (off by default) | Manual entry required. A wallet change cannot identify a Buck Me transaction with certainty |
 | Recovery | Automatic retries, fresh player snapshots and sync warnings | Pending deposits and previous object history do not survive a full disconnect |
 
 ## Installation
 
 Use the **same archive on both PCs**, including the build identifier. Check [Releases](https://github.com/Rssln-0o0/bonnie_clyde/releases) for an experimental ZIP. If none is listed, there is no public binary yet. The automatically generated source archives do not contain the mod.
 
-1. Close the game. Back up your save and any existing `gta6coop` installation, including its settings.
+1. Close the game. Back up your save and any existing `bc_coop` installation, including its settings.
 2. Install the mod for your runner using the table below. Use only one location.
 3. Launch the game and load a save in free roam, away from an active mission or cutscene.
 
 | Runner | Files and location | Default menu |
 |---|---|---|
-| VODKA with [ViceHook](https://github.com/ACDevkit/vicehook) | Copy `gta6coop.asi` and the matching `gta6coop.pdb` to `VODKA\mods\` | F1 |
+| VODKA with [ViceHook](https://github.com/ACDevkit/vicehook) | Copy `bc_coop.asi` to `VODKA\mods\` | F1 |
 | VODKA with VISE | Use `VODKA\plugins\` instead | F1 |
-| Larp | Rename `gta6coop.asi` to `gta6coop.dll` and place it in the runner's mods directory, typically `bin\mods\` | F7 |
+| Larp | Rename `bc_coop.asi` to `bc_coop.dll` and place it in the runner's mods directory, typically `bin\mods\` | F7 |
 
-The original filenames and console prefix remain for compatibility. **Do not load both Bonnie & Clyde and Wanted Together.** Avoid running another multiplayer mod in the same session. The optional `coop-bot.exe` is a development tool.
+Remove older co-op plugins before installing. The new runtime directory is `bc_coop`. Start with fresh settings. The console prefix stays `mod coop`. **Do not load both Bonnie & Clyde and Wanted Together.** Avoid running another multiplayer mod in the same session. The optional `bc_coop_bot.exe` is a development tool.
 
-To uninstall, close the game and remove the installed mod and its PDB. Restore your previous files if needed. Removing the mod cannot reverse changes the game has already saved.
+To uninstall, close the game and remove the installed mod and any matching optional debug symbols. Restore your previous files if needed. Removing the mod cannot reverse changes the game has already saved.
 
 ## Play together
 
@@ -63,6 +63,14 @@ The shared street stays active until you move beyond 320 m. Map tracking works f
 
 > [!IMPORTANT]
 > The story guard covers known mission scripts only. On VODKA, detection can end the co-op session after a mission starts. Avoid story triggers. Never rely on the guard to protect a save.
+
+### Synchronization and recovery
+
+Before hosting or joining, open **Advanced → Synchronization**. Both players must allow a feature for it to run in Free Roam. These switches last until you restart the mod. Disable one at a time to isolate a problem. Turning off partner vehicles hides the partner replica while they ride. Disabling street replication or the partner replica also disables shared NPC damage.
+
+The host periodically sends the nearby NPC and vehicle list, including an empty street. High latency reduces the number of entities sent. A persistent on-foot replica fault can trigger a refresh. In **Diagnostics → Recovery and feedback**, use **Refresh partner on foot** for the character or **Resync nearby world** for the street and nearby site records. Allow a few seconds for packets to arrive. Neither action teleports a player or repeats a payout.
+
+The host gives the nearer player temporary priority over ordinary pickups. Both games can still collect before the update arrives. Nearby broken and emptied objects are checked again during the session. Scripted safes and rewards may bypass these checks.
 
 ### Default controls
 
@@ -79,17 +87,19 @@ The menu requests exclusive gameplay input while open, including text entry. **T
 
 ### Loot and fencing
 
-Each carrier records their **own current total** in the console. For two bags worth $3,000 combined, enter `mod coop loot bags 2 3000`. Repeating this replaces your previous entry. Both players see the combined total.
+In **Partner actions → Loot and fencing**, choose **Set my bag count and value**. Each carrier records their **own current total**. For two bags worth $3,000 combined, enter `2 3000`. Enter `0 0` to clear your bags. The console equivalent is `mod coop loot bags 2 3000`. Repeating this replaces your previous entry. Both players see the combined total.
 
-Fence your bags in-game and enter `mod coop loot fence` before the game pays you. The mod watches for a single matching increase in your character's money. If detected, the intended result is $3,000 each. Declaring bags alone does not award cash. Only one batch per carrier can be pending.
+**Automatic fence credits are off by default.** The mod counts balance changes for diagnostics. A balance change alone does not identify a sale. For a first test, leave credits and ordinary earnings splitting off. Compare both balances with the actual notification.
 
-Use `mod coop loot status` to check totals or `mod coop loot cancel` to stop watching an unmatched deposit. Fees, spending, equal unrelated earnings or a separate bank balance can cause missed or incorrect credits. The ledger does not transfer physical bags. Read the [robbery and payment notes](docs/p2-robberies.md) before testing.
+For a payout test on separate saves, both players must enable **Advanced → Synchronization → Automatic fence credits** before connecting. Fence your bags in-game and select **Watch my fence payment** (`mod coop loot fence`) before the game pays you. The mod watches for a single matching increase in your character's money. If detected, the intended result is $3,000 each. Declaring bags alone does not award cash. Only one batch per carrier can be pending.
+
+Check **Combined** or use `mod coop loot status` to check totals or **Cancel payment watch** (`mod coop loot cancel`) to stop watching an unmatched deposit. Fees, spending, equal unrelated earnings or a separate bank balance can cause missed or incorrect credits. The ledger does not transfer physical bags. After a link loss, check **Last interrupted loot** in Recovery and feedback. This local reminder expires when the session ends. Verify both balances before re-entering totals. Deposits are never automatically restored after disconnect. Read the [robbery and payment notes](docs/p2-robberies.md) before testing.
 
 ## Report a problem
 
-Mark the moment, then use **Diagnostics → Save session snapshot** on both PCs. [Open a playtest report](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with the build identifiers, runner, host and guest roles, location, actions and what each player saw. Include the state age and position error if possible.
+Mark the moment on both PCs. Choose **Diagnostics → Recovery and feedback → Export anonymous report** to write `bc_coop_diagnostics.txt` beside the logs. The file contains sync status and counters without names, addresses, balances or coordinates. Each export replaces the previous report. **Save session snapshot** writes more detail to the private log. [Open a playtest report](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with the build identifiers, runner, host and guest roles, location, actions and what each player saw. Include the state age and position error if possible.
 
-ViceHook logs are normally under `VODKA\mods\gta6coop\logs\`. With VISE check `VODKA\gta6coop\logs\`. **Redact IP addresses, session codes, usernames and private paths.** Share only relevant excerpts. Keep saves and crash dumps private.
+ViceHook logs are normally under `VODKA\mods\bc_coop\logs\`. With VISE check `VODKA\bc_coop\logs\`. **Redact IP addresses, session codes, usernames and private paths.** Share only relevant excerpts. Keep saves and crash dumps private.
 
 ## Development
 
@@ -98,14 +108,14 @@ The Windows workspace uses Rust 1.88 or newer. From the repository root, run the
 ```powershell
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
-cargo build --release --locked -p gta6coop -p coop-bot
+cargo build --release --locked -p bc_coop -p bc_coop_bot
 ```
 
-For ViceHook, copy `target\release\gta6coop.dll` as `gta6coop.asi`. Give both players the same compiled files. The [integrated playtest plan](docs/p3-ui-recovery.md) covers the menu, reconnects and diagnostics. See also [weapon sync](docs/p0-weapons.md), [shared world boundaries](docs/p1-free-roam.md) and [robberies](docs/p2-robberies.md).
+For ViceHook, copy `target\release\bc_coop.dll` as `bc_coop.asi`. Give both players the same compiled files. The [integrated playtest plan](docs/p3-ui-recovery.md) covers the menu, reconnects and diagnostics. See also [weapon sync](docs/p0-weapons.md), [shared world boundaries](docs/p1-free-roam.md) and [robberies](docs/p2-robberies.md).
 
 ## Credits
 
-- **[TalonEye](https://github.com/TalonEye)** and the original contributors created [Wanted Together](https://github.com/TalonEye/gta6coop), including the two-player networking, player replication, runner support and testing tools. This project started from [commit c42d524](https://github.com/TalonEye/gta6coop/commit/c42d524). The [original README](UPSTREAM.md) is preserved for reference.
+- **[TalonEye](https://github.com/TalonEye)** and the original contributors created [Wanted Together](https://github.com/TalonEye/gta6coop), including the two-player networking, player replication, runner support and testing tools. This project started from [commit c42d524](https://github.com/TalonEye/gta6coop/commit/c42d524). See the [original README](https://github.com/TalonEye/gta6coop/blob/c42d524/README.md) and [upstream notes](UPSTREAM.md).
 - **[Rssln-0o0](https://github.com/Rssln-0o0)** maintains Bonnie & Clyde and its free-roam changes.
 - See [Attribution](ATTRIBUTION.md) for SixM, TideOPL, RAGEngineer and contributors, DejaVu fonts and the applicable notices.
 

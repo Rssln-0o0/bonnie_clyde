@@ -21,7 +21,7 @@ through VISE (filed under the name64 of its name). That screen grows, so the
 archive is rebuilt and its signature no longer holds: the game takes it only
 through vicerpf's mod loader (vicerpf_mods.dll), which turns the check off.
 
-The result is a vicerpf mod, "gta6coop-phone", installed into VODKA's mods
+The result is a vicerpf mod, "bc_coop-phone", installed into VODKA's mods
 folder with `vicerpf mod install`. The game's files are not touched.
 
 Without --picture, the picture app's screen becomes the Co-op app's native
@@ -357,7 +357,7 @@ def main(argv):
     launcher_exit(lx)
     launcher_out = mod / "data.rpf" / ARCHIVE / LAUNCHER
     launcher_out.write_bytes(rbf.dump(lv, rbf.from_xml(lx)))
-    run(vicerpf, "mod", "init", mod, "--name", "gta6coop-phone", "--game", game)
+    run(vicerpf, "mod", "init", mod, "--name", "bc_coop-phone", "--game", game)
     print(f"built {mod}: VISE's tiles open {PICTURE}, which has a Back button and {what}")
     if len(argv) == 4:
         said = run(vicerpf, "mod", "install", game, mod, "--mods", argv[3])

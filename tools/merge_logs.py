@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge the two players' gta6coop logs into one timeline.
+"""Merge the two players' bc_coop logs into one timeline.
 
     python tools/merge_logs.py host.log guest.log [--out merged.log] [--level debug]
 
@@ -138,7 +138,7 @@ def main() -> int:
     out = args.out or args.first.with_name(f"merged-{args.first.stem}.log")
     lines: list[str] = []
     w = lines.append
-    w("gta6coop merged log")
+    w("bc_coop merged log")
     w("=" * 70)
     for log in (a, b):
         counts = {lv: sum(1 for e in log.entries if e.level == lv) for lv in LEVELS}

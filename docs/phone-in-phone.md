@@ -116,7 +116,7 @@ vise-vfs may not serve a nested archive the way the game opens it. vicerpf's own
 
 ### Test 9: the same change through vicerpf's mod loader
 
-`vicerpf_mods.dll` (downloaded by `vicerpf mod loader`, SHA-256 checked) in `VODKA\mods`, the change installed as the vicerpf mod `gta6coop-phone`. The VODKA launcher lists the DLL under native mods and first switched it off (`.disabled`). Switched on, it loaded under VODKA: `archive signature switch RVA 0x8EC200`, `open G:\data.rpf -> ...\mods\rpf\data.rpf`. With the launcher swap alone (signature kept), **Weather opened the picture app**: nothing on screen changed, and the phone froze with no way out.
+`vicerpf_mods.dll` (downloaded by `vicerpf mod loader`, SHA-256 checked) in `VODKA\mods`, the change installed as the vicerpf mod `bc_coop-phone`. The VODKA launcher lists the DLL under native mods and first switched it off (`.disabled`). Switched on, it loaded under VODKA: `archive signature switch RVA 0x8EC200`, `open G:\data.rpf -> ...\mods\rpf\data.rpf`. With the launcher swap alone (signature kept), **Weather opened the picture app**: nothing on screen changed, and the phone froze with no way out.
 
 Why: the picture app's screen has no Back behavior (a script closes it). Weather's screen has a `uiScreenHotkeyBehavior` "back" that sends script event `CELLPHONE`/`EXIT` on `rage__fwuiInputMessageBack`. `phone_picture_app.py` now copies that behavior onto `phone/app_texture_display_only/screens/app_texture_display_only_main`. The screen grows (1333 -> 1621 bytes), so the archives are rebuilt and need the loader's signature switch. Untested.
 
@@ -473,7 +473,7 @@ Word 0 is now 0xB841988C, and the script thread's TLS +0x1478 is cleared for the
 
 ## Test 38: the picture app
 
-The same send with the picture app's id (302610546), the event watch off. The script patches from Tests 31-32 (unknown-app jump to the picture case, ownership `ret` → nop) stay in the `gta6coop-phone` mod.
+The same send with the picture app's id (302610546), the event watch off. The script patches from Tests 31-32 (unknown-app jump to the picture case, ownership `ret` → nop) stay in the `bc_coop-phone` mod.
 
 **Result (Test 38).** Pressing the Co-op tile opened the picture app with our picture: **Co-op is its own app on the phone**, through the phone's own app screen, with Weather untouched. The route for any custom tile: VISE reports the press (`app_poll`), the mod sends `CELLPHONE` with the picture app's id like a press (`uibind::send_phone_event`), and the patched phone script opens `app_texture_display_only`, which shows the VISE picture named by its fixed TiledTextureId.
 

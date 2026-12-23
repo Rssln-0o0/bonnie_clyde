@@ -1,4 +1,4 @@
-//! The two-player link for gta6coop.
+//! The two-player link for bc_coop.
 //!
 //! One game hosts (it listens on a UDP port), the other joins it by address.
 //! There is no separate server: two players need none. What goes over the
@@ -26,7 +26,7 @@ pub const MAX_TEST_TEXT: usize = 120;
 /// Bumped whenever a message changes shape. Host and guest must match.
 /// 5: the host-authoritative world (entities, scripts, the save).
 /// 6: logs sent to the partner (`LogPart`)
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// The UDP port a host listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30140;
 /// The largest packet sent or read. Well under a typical path MTU.
@@ -363,8 +363,8 @@ pub struct PlayerState {
     #[serde(default)]
     pub activity: u8,
     /// Optional free-roam agreement. Absent on the original protocol 8.
-    #[serde(default, skip_serializing_if = "is_zero8")]
-    pub roam: u8,
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub roam: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot: Option<Loot>,
     /// Armour, 0 unread.
@@ -658,6 +658,7 @@ pub mod prop {
     /// It was here and is not now (a pickup someone took): the guest hides
     /// its own.
     pub const GONE: u8 = 1 << 1;
+    pub const HOST_LOCK: u8 = 1 << 2;
 }
 
 /// One of the host's objects or pickups near the players. The guest draws a
@@ -1111,6 +1112,8 @@ pub enum Msg {
     /// The host decides whether it is collected.
     Collect { id: u32, prop: u16 },
     Site { id: u32, change: Site },
+    Roster { id: u32, round: u32, ids: Vec<u16> },
+    Refresh { id: u32 },
     /// Guest to host: an explosion went off in the guest's game that the
     /// guest caused (its grenade, its shot at a car's tank). The host makes
     /// it for real, so its game decides who it hurts, and does not send it
