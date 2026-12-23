@@ -10,7 +10,13 @@ Each PC records an initial baseline. A new broken or fully looted state within 1
 
 This is best-effort convergence. Simultaneous interactions can still reward both games before a report arrives. No inventory is removed. A scripted safe, separate door animation, glass pane, disappearing object or custom reward script may not expose either flag. A whole fragment break can look different from a single broken pane. An object must be observed before and after its change. Independent pickup claims and host door synchronization still use P1.
 
+### Pickup priority and recovery
+
+For nearby ordinary pickups the host assigns priority within 3 m, with ties going to the host. Priority stays with that player until they leave 4 m or the reservation expires. A link interruption releases temporary reservations. This cannot prevent simultaneous scripted rewards. Each peer periodically resends a nearby change from the current session to cover lost updates.
+
 ## Shared totals and delayed payment
+
+Automatic credits default to off. Both players must enable them under Advanced → Synchronization before connecting to use the fence command. Balance sampling alone does not award money. An interrupted batch can leave a read-only reminder under Diagnostics → Recovery and feedback while the session remains open. Never re-enter a deposit until both balances are checked.
 
 The local SDK has no verified native bag counter or Buck Me transaction identifier. Use the co-op console for the two missing signals. Only the carrier records their own loot. For two bags worth $3,000 in total, use these steps.
 

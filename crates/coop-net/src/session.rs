@@ -189,6 +189,8 @@ pub enum Event {
     /// On the host: the guest walked into its copy of pickup `prop`.
     Collected { prop: u16 },
     Site(crate::Site),
+    Roster { round: u32, ids: Vec<u16> },
+    Refresh,
     /// On the host: the guest's game had an explosion the guest caused;
     /// make it for real (see [`Session::send_boom_ask`]).
     BoomAsked(Boom),
@@ -343,7 +345,7 @@ impl LogBuild {
                 Some(p) => bytes.extend_from_slice(&p),
                 None => {
                     missing += 1;
-                    bytes.extend_from_slice(format!("\n[gta6coop: part {i} of this log never arrived]\n").as_bytes());
+                    bytes.extend_from_slice(format!("\n[bc_coop: part {i} of this log never arrived]\n").as_bytes());
                 }
             }
         }
@@ -499,7 +501,7 @@ fn unspecified_for(addr: SocketAddr) -> IpAddr {
 }
 
 /// How a refusal names a build: "Bonnie & Clyde 0.1.0+123" for a bare version,
-/// the string itself for anything else ("coop-bot 0.1.0"), and "an older
+/// the string itself for anything else ("bc_coop_bot 0.1.0"), and "an older
 /// build" for one that sent none.
 fn build_name(version: &str) -> String {
     if version.is_empty() {
@@ -607,7 +609,7 @@ impl Session {
         let stop = Arc::new(AtomicBool::new(false));
         let link = Link { socket: socket.try_clone()?, shared: shared.clone(), sent: sent.clone(), stop: stop.clone(), target, punch, timing, st: LinkState::new() };
         let (thread, polled) = match drive {
-            Drive::Thread => (Some(std::thread::Builder::new().name("gta6coop-link".into()).spawn(move || link.run())?), None),
+            Drive::Thread => (Some(std::thread::Builder::new().name("bc_coop-link".into()).spawn(move || link.run())?), None),
             Drive::Polled => (None, Some(Mutex::new(link))),
         };
         Ok(Session { socket, shared, sent, stop, thread, polled, hosting, port, seq: AtomicU32::new(0), target })
@@ -692,6 +694,16 @@ impl Session {
             send(&self.socket, &self.sent, to, msg);
         }
         true
+    }
+
+    pub fn send_roster(&self, round: u32, mut ids: Vec<u16>) -> bool {
+        ids.sort_unstable();
+        self.hosting && valid_roster(&ids)
+            && self.send_once(&Msg::Roster { id: self.next_id(), round, ids })
+    }
+
+    pub fn request_refresh(&self) -> bool {
+        !self.hosting && self.send_once(&Msg::Refresh { id: self.next_id() })
     }
 
     pub fn send_site(&self, change: crate::Site) -> bool {
@@ -1243,6 +1255,8 @@ fn kind(msg: &Msg) -> &'static str {
         Msg::Props { .. } => "props",
         Msg::Boom { .. } => "boom",
         Msg::Collect { .. } => "collect",
+        Msg::Roster { .. } => "roster",
+        Msg::Refresh { .. } => "refresh",
         Msg::Site { .. } => "site",
         Msg::BoomAsk { .. } => "boom ask",
         Msg::Hazards { .. } => "hazards",
@@ -1613,7 +1627,7 @@ impl Link {
             once @ (Msg::Impact { .. } | Msg::SaveAsk { .. } | Msg::SaveDone { .. }) => {
                 take_once(&mut s, once)
             }
-            once @ (Msg::Collect { .. } | Msg::BoomAsk { .. } | Msg::HazardAsk { .. }) => take_once(&mut s, once),
+            once @ (Msg::Refresh { .. } | Msg::Collect { .. } | Msg::BoomAsk { .. } | Msg::HazardAsk { .. }) => take_once(&mut s, once),
             Msg::SaveWant { id, at } => s.event(Event::SaveWanted { id, at }),
             Msg::LogPart { id, part, parts, name, data } => take_log_part(&mut s, id, part, parts, name, data),
             Msg::Punch => {}
@@ -1627,6 +1641,7 @@ impl Link {
             // A guest has no say over the world, and hosts send the rest.
             other @ (Msg::World { .. }
             | Msg::NpcHit { .. }
+            | Msg::Roster { .. }
             | Msg::Welcome { .. }
             | Msg::Reject { .. }
             | Msg::Hello { .. }
@@ -1721,6 +1736,7 @@ impl Link {
                     Msg::Pong { id, wall } => take_pong(&mut s, id, wall),
                     Msg::Mark { id, note } => take_mark(&mut s, id, note),
                     once @ (Msg::Site { .. }
+                    | Msg::Roster { .. }
                     | Msg::NpcHit { .. }
                     | Msg::Hit { .. }
                     | Msg::Revive { .. }
@@ -1754,6 +1770,7 @@ impl Link {
                         _ => s.trace(format!("dropped a bad save chunk of save {id} at {at}")),
                     },
                     other @ (Msg::Impact { .. }
+                    | Msg::Refresh { .. }
                     | Msg::Collect { .. }
                     | Msg::BoomAsk { .. }
                     | Msg::HazardAsk { .. }
@@ -1966,6 +1983,11 @@ fn take_pong(s: &mut Shared, id: u32, their_wall: u64) {
 }
 
 /// A one-off (hit, revive, payout, ask, answer, signal, gift): taken once, however many copies arrive.
+fn valid_roster(ids: &[u16]) -> bool {
+    ids.len() <= MAX_ENTS && ids.iter().all(|&i| (1..=crate::ent::MAX_ID).contains(&i))
+        && ids.windows(2).all(|p| p[0] < p[1])
+}
+
 fn take_once(s: &mut Shared, msg: Msg) {
     let (kind, id, event) = match msg {
         Msg::Hit { id, amount, weapon } if (1..=crate::MAX_HIT).contains(&amount) => (0, id, Event::Hit { amount, weapon }),
@@ -2004,6 +2026,8 @@ fn take_once(s: &mut Shared, msg: Msg) {
         }
         // Kinds from 20 up: room below for other one-offs.
         Msg::Boom { id, boom } if boom.is_sane() => (20, id, Event::Boom(boom)),
+        Msg::Roster { id, round, ids } if valid_roster(&ids) => (25, id, Event::Roster { round, ids }),
+        Msg::Refresh { id } => (26, id, Event::Refresh),
         Msg::Site { id, change } if change.valid() => (24, id, Event::Site(change)),
         Msg::Collect { id, prop } if prop != 0 => (21, id, Event::Collected { prop }),
         Msg::BoomAsk { id, boom } if boom.is_sane() => (22, id, Event::BoomAsked(boom)),
@@ -2201,8 +2225,8 @@ mod tests {
     fn a_version_refusal_names_both_builds() {
         let why = version_refusal("0.1.0+123", "", 3);
         assert_eq!(why, format!("the host runs Bonnie & Clyde 0.1.0+123 (protocol {PROTOCOL}), you run an older build (protocol 3): use the same version"));
-        let why = version_refusal("0.2.0", "coop-bot 0.1.0", 5);
-        assert!(why.contains("you run coop-bot 0.1.0 (protocol 5)"), "{why}");
+        let why = version_refusal("0.2.0", "bc_coop_bot 0.1.0", 5);
+        assert!(why.contains("you run bc_coop_bot 0.1.0 (protocol 5)"), "{why}");
     }
 
     #[test]

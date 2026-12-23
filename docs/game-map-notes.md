@@ -168,7 +168,7 @@ reach the level; 0 clears. `REPORT_POLICE_SPOTTED_PLAYER` does nothing for a pla
 ### The probe commands
 
 `mod coop probe auto|stop|traffic|generators|clothes|native` (see Experimental probes in guide.md, and
-`mods/gta6coop/src/probe.rs`). `probe native` calls any native of this build with arguments built from
+`mods/bc_coop/src/probe.rs`). `probe native` calls any native of this build with arguments built from
 the player, their car, the nearest ped or typed numbers: the quickest way to try a new candidate.
 
 ## Reading the game's files

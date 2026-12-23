@@ -43,7 +43,7 @@ Guest to host: `State` (own ped), `Impact` (a hit on a host copy), `Collect` (as
 
 ### Gaps worth closing, most visible first
 
-All seven are built (protocol 8), each behind an experimental switch. Most have run in the game
+All seven are built (protocol 9), each behind an experimental switch. Most have run in the game
 against the bot, none yet with two real players: [try-next.md](try-next.md) says what is left, and
 [testing-world-sync.md](testing-world-sync.md) is the two-player check. Not done: lights,
 indicators and horn are applied on the guest but not read on the host (no native found); wind

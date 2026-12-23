@@ -3,19 +3,22 @@ BONNIE & CLYDE   /   EXPERIMENTAL TWO-PLAYER FREE ROAM
 Back up both saves. Use a trusted partner and the exact same archive.
 This build can crash or change persistent game state.
 
-1. Exit the game. Back up any existing gta6coop files and settings.
-2. With ViceHook installed, copy gta6coop.asi and gta6coop.pdb into VODKA\mods.
+1. Exit the game. Back up any existing bc_coop files and settings.
+2. With ViceHook installed, copy bc_coop.asi into VODKA\mods.
    VISE users should use VODKA\plugins instead. Use one location only.
-   Never load Bonnie & Clyde alongside Wanted Together or another gta6coop build.
+   Never load Bonnie & Clyde alongside Wanted Together or another bc_coop build.
 3. Load a free-roam save. Open F1, then Customization to choose your role.
 4. Both players enable Free Roam in Connect and set the same private session code.
 5. Host a session. The guest chooses Join by address and enters the host address.
    The default port is UDP 30140.
-6. On a problem, use Diagnostics to mark the moment and save a snapshot.
+6. Keep automatic fence credits off for the first test. Both players must opt in
+   under Advanced > Synchronization before connecting for payment tests.
+7. For recovery or feedback, open Diagnostics > Recovery and feedback.
+   Export anonymous report writes bc_coop_diagnostics.txt next to the logs.
    Remove IPs, session codes, usernames and personal paths before sharing logs.
 
-Remove the installed ASI and PDB with the game closed to uninstall.
-The included coop-bot.exe is optional. It is not required for a two-player session.
+Remove the installed ASI and any optional debug symbols with the game closed to uninstall.
+The included bc_coop_bot.exe is optional. It is not required for a two-player session.
 
 Project and source: https://github.com/Rssln-0o0/bonnie_clyde
 Original project: https://github.com/TalonEye/gta6coop by TalonEye

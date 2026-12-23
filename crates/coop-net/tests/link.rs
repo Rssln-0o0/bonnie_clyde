@@ -246,8 +246,9 @@ fn a_silent_guest_times_out_and_the_seat_frees_up() {
 
 #[test]
 fn a_guest_with_no_host_gives_up() {
-    // A port nobody listens on: take one, then free it.
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Keep a silent socket bound so a concurrent test cannot answer this guest.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
     let guest = Session::join_with(at(port), me("Gus", Role::Lucia, ""), quick()).unwrap();
     assert_eq!(guest.view().status, Status::Connecting);
     assert!(until(|| matches!(guest.view().status, Status::Closed(_))));
@@ -416,11 +417,6 @@ fn a_polled_host_still_times_out_a_silent_guest() {
     assert!(until_polled(&[&host], || host.view().status == Status::Waiting));
 }
 
-/// A port free a moment ago, for a guest to bind.
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 #[test]
 fn a_punching_host_punches_the_guest_address_while_waiting() {
     let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -444,10 +440,12 @@ fn a_punching_host_punches_the_guest_address_while_waiting() {
 
 #[test]
 fn a_punched_host_and_a_guest_on_a_fixed_port_connect() {
-    let port = free_port();
+    let reserved = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let host = Session::host_punch(0, me("Hana", Role::Jason, ""), quick(), Drive::Thread, at(port)).unwrap();
     // Let a few punches go out first, as they would before the guest starts.
     std::thread::sleep(Duration::from_millis(120));
+    drop(reserved);
     let guest = Session::join_punch(at(host.port()), port, me("Gus", Role::Lucia, ""), quick(), Drive::Thread).unwrap();
     assert_eq!(guest.port(), port);
     assert!(until(|| host.view().status == Status::Connected && guest.view().status == Status::Connected));

@@ -2,10 +2,10 @@
 
     python tools\\make_phone_font.py
 
-Writes mods/gta6coop/assets/font_regular.glyphs and font_bold.glyphs from
+Writes mods/bc_coop/assets/font_regular.glyphs and font_bold.glyphs from
 DejaVu Sans and DejaVu Sans Bold, as matplotlib ships them (Bitstream Vera
 licence; see ATTRIBUTION.md). The format, little-endian, read by
-`mods/gta6coop/src/raster.rs`:
+`mods/bc_coop/src/raster.rs`:
 
     "GLY1", u16 em size (px), u16 line height (px), u16 glyph count,
     then per glyph: u32 code point, u16 advance (px, x16),
@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 SIZE = 40
 EXTRA = "…·°×–—‘’“”•←→↑↓"
 CHARS = [chr(c) for c in range(32, 127)] + list(EXTRA)
-OUT = Path(__file__).resolve().parent.parent / "mods" / "gta6coop" / "assets"
+OUT = Path(__file__).resolve().parent.parent / "mods" / "bc_coop" / "assets"
 
 
 def make(ttf, out):

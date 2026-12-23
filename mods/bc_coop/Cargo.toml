@@ -1,0 +1,18 @@
+[package]
+name = "bc_coop"
+description = "Bonnie & Clyde, free-roam co-op for Larp and VODKA: one player as Jason, one as Lucia."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+larp-mod-api.workspace = true
+coop-net.workspace = true
+
+[lints]
+workspace = true
