@@ -40,6 +40,11 @@ pub struct Frame<'a> {
     /// The partner's stand-in, and the copy of their car, when there are.
     pub stand_in: Option<Guid>,
     pub their_car: Option<Guid>,
+    pub copy_instance: Option<u32>,
+    pub parked_car: Option<Guid>,
+    pub sampled_car: Option<Guid>,
+    pub styles: bool,
+    pub cars: bool,
     /// The story's own ped of the partner's character while the partner steers
     /// it, see companion.rs.
     pub companion: Option<Guid>,
@@ -146,6 +151,7 @@ pub fn save_kept(m: &Mod, features: &Features, last: &mut Vec<(&'static str, Str
 /// Every feature, in the order they step and show in the menu.
 #[derive(Default)]
 pub struct Features {
+    pub appearance: crate::appearance::Appearance,
     pub together: crate::together::Together,
     pub spectate: crate::spectate::Spectate,
     pub story: crate::story::Story,
@@ -168,6 +174,7 @@ impl Features {
         use crate::roam::{ENABLED, PROPS, DOORS};
         ENABLED | crate::roam::COMBAT | crate::roam::SITES | crate::roam::STREET
             | crate::roam::PLAYER | crate::roam::CARS | crate::roam::WEAPONS | crate::roam::POLICE
+            | (u16::from(self.appearance.enabled) * crate::roam::APPEARANCE)
             | (u16::from(self.objects.available()) * PROPS) | (u16::from(self.doors.available()) * DOORS)
     }
 
@@ -180,7 +187,7 @@ impl Features {
         self.doors.roam = agreement.map(|v| v & DOORS != 0);
     }
 
-    pub fn all(&mut self) -> [&mut dyn Feature; 15] {
+    pub fn all(&mut self) -> [&mut dyn Feature; 16] {
         [
             &mut self.together,
             &mut self.spectate,
@@ -196,11 +203,12 @@ impl Features {
             &mut self.mission_sync,
             &mut self.objects,
             &mut self.doors,
+            &mut self.appearance,
             &mut self.probe,
         ]
     }
 
-    pub fn all_ref(&self) -> [&dyn Feature; 15] {
+    pub fn all_ref(&self) -> [&dyn Feature; 16] {
         [
             &self.together,
             &self.spectate,
@@ -216,6 +224,7 @@ impl Features {
             &self.mission_sync,
             &self.objects,
             &self.doors,
+            &self.appearance,
             &self.probe,
         ]
     }

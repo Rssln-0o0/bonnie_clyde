@@ -107,7 +107,8 @@ pub const PREDICT_MAX_S: f32 = 0.5;
 /// sampling gap).
 pub const SAMPLE_DELAY_S: f32 = 0.025;
 /// How far ahead (s) the stand-in aims along the player's velocity.
-const LEAD_S: f32 = 0.6;
+const LEAD_S: f32 = 1.2;
+const MAX_LEAD_M: f32 = 4.0;
 /// Above this horizontal speed the player counts as moving (m/s).
 const MOVING_MPS: f32 = 0.35;
 /// Standing, further than this from the spot: walk to it (m).
@@ -246,7 +247,10 @@ pub fn foot_order(ped_at: Vector3, ped_heading: f32, s: &PlayerState) -> Order {
         return Order::Snap { at, heading: s.heading };
     }
     let moving = flat_speed > MOVING_MPS;
-    let ahead = Vector3::new(at.x + vel.x * LEAD_S * 2.0, at.y + vel.y * LEAD_S * 2.0, at.z);
+    // Keep the walking target ahead of the task refresh interval. At
+    // sprint speed a fixed 1.2 s target could overshoot a corner by 9 m.
+    let lead = LEAD_S.min(MAX_LEAD_M / flat_speed.max(MOVING_MPS));
+    let ahead = Vector3::new(at.x + vel.x * lead, at.y + vel.y * lead, at.z);
     if let Some(aim) = s.aim.filter(|_| s.has(flags::AIMING) || s.has(flags::SHOOTING)) {
         let (to, speed) = if moving {
             (ahead, gait_of(s, flat_speed).min(2.0))
@@ -279,13 +283,48 @@ pub fn worth_giving(last: Option<(Duration, Order)>, order: Order) -> bool {
         (_, Order::Hold) => false,
         (_, Order::Snap { .. }) => true,
         (None, _) => true,
-        (Some((since, Order::Go { to: was, speed: s0, .. })), Order::Go { to, speed, .. }) => {
-            (since >= ORDER_EVERY && (s0 != speed || moved(was, to))) || since >= ORDER_EVERY * 4
+        (Some((since, Order::Go { to: was, speed: s0, heading: old })), Order::Go { to, speed, heading }) => {
+            // Respond to gait transitions promptly without restarting an
+            // unchanged movement task on every received frame.
+            (old.is_none() && heading.is_some())
+                || (since >= Duration::from_millis(100) && (s0 != speed || old.is_some() != heading.is_some()))
+                || (since >= ORDER_EVERY && moved(was, to)) || since >= ORDER_EVERY * 4
         }
         (Some((since, Order::Aim { to: was, at: was_at, speed: s0 })), Order::Aim { to, at, speed }) => {
             (since >= ORDER_EVERY && (s0 != speed || moved(was, to) || moved(was_at, at))) || since >= ORDER_EVERY * 8
         }
         (Some((since, _)), _) => since >= ORDER_EVERY,
+    }
+}
+
+/// Retire the outstanding go-to with one final short walking task. Hold
+/// alone leaves the old sprint destination active.
+fn settle(last: Option<Order>, next: Order, s: &PlayerState) -> Order {
+    if matches!(last, Some(Order::Go { heading: None, .. }))
+        && matches!(next, Order::Hold | Order::Turn(_))
+        && !s.has(flags::SWIMMING | flags::DIVING | flags::JUMPING | flags::CLIMBING
+            | flags::FALLING | flags::RAGDOLL | flags::MELEE | flags::RELOADING | flags::DOWNED)
+    {
+        Order::Go { to: v3(s.pos), speed: 1.0, heading: Some(s.heading) }
+    } else {
+        next
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Boarding {
+    car: Guid,
+    seat: i8,
+    start: Instant,
+    confirmed: Option<Instant>,
+}
+
+impl Boarding {
+    fn wait(&mut self, entering: bool, speed: f32, now: Instant) -> bool {
+        if speed > 1.5 || now.duration_since(self.start) >= Duration::from_secs(3) {
+            return false;
+        }
+        entering || now.duration_since(*self.confirmed.get_or_insert(now)) < Duration::from_millis(650)
     }
 }
 
@@ -354,6 +393,10 @@ pub fn model_for(m: &Mod, s: &PlayerState, role: Option<Role>) -> u64 {
         _ => world::JASON,
     };
     if s.model != 0 && world::model_valid(m, s.model) == Some(true) { s.model } else { fallback }
+}
+
+fn changed_car(model: u64, instance: u32, next: &Vehicle) -> bool {
+    model != next.model || instance != next.instance
 }
 
 #[derive(Debug)]
@@ -435,8 +478,14 @@ pub struct Partner {
     one_way_s: f32,
     ped: Slot,
     car: Slot,
+    copy_instance: u32,
+    before_cars: Vec<Guid>,
+    left_at: Option<Instant>,
+    plate_attempt: bool,
+    parked: bool,
     last_order: Option<(Instant, Order)>,
     last_seat_try: Option<Instant>,
+    boarding: Option<Boarding>,
     hidden: bool,
     stale: bool,
     /// Waiting for a model to load, and since when (logged once).
@@ -446,10 +495,10 @@ pub struct Partner {
     /// When the first stand-in of this session was wanted: it is made
     /// [`FIRST_STAND_IN_DELAY`] later, not in the join's own frame.
     first_wanted: Option<Instant>,
-    /// When this run wrote [`CLONE_MARK`] before a `CLONE_PED`, and whether
-    /// waiting for the phone is logged.
+    /// When this run wrote [`CLONE_MARK`] before a `CLONE_PED`.
     clone_marked: Option<Instant>,
-    phone_wait_logged: bool,
+    /// Last time a device task made cloning unsafe.
+    device_seen: Option<Instant>,
     /// The game's `CREATE_PED` under ViceHook failed once (or crashed the
     /// game before): spawnPed from then on.
     no_create: bool,
@@ -518,15 +567,21 @@ impl Default for Partner {
             one_way_s: 0.0,
             ped: Slot::Empty,
             car: Slot::Empty,
+            copy_instance: 0,
+            before_cars: Vec::new(),
+            left_at: None,
+            plate_attempt: false,
+            parked: false,
             last_order: None,
             last_seat_try: None,
+            boarding: None,
             hidden: false,
             stale: false,
             loading: None,
             no_clone: false,
             first_wanted: None,
             clone_marked: None,
-            phone_wait_logged: false,
+            device_seen: None,
             no_create: false,
             create_marked: None,
             created: false,
@@ -570,7 +625,11 @@ impl Partner {
         self.ped.guid()
     }
 
-    /// The copy of their car, once there is one.
+    /// Identity of the current replica on the sending peer.
+    pub fn copy_instance(&self) -> Option<u32> {
+        self.car.guid().map(|_| self.copy_instance)
+    }
+
     pub fn car(&self) -> Option<Guid> {
         self.car.guid()
     }
@@ -645,10 +704,48 @@ impl Partner {
             Some(v) => {
                 self.reload = Reload::default();
                 self.checked_weapon = None;
+                self.left_at = None;
+                if self.parked {
+                    self.parked = false;
+                    self.last_seat_try = None;
+                    self.looks = None;
+                }
                 self.drive(m, me, ped, v);
             }
             None => {
-                self.drop_car(m, me, ped);
+                // Seat and transform reads can disappear for one or two
+                // snapshots during boarding. Do not destroy a car on that gap.
+                if (!matches!(self.car, Slot::Empty) || self.riding_mine || self.driving_mine)
+                    && self.left_at.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(160) {
+                    return;
+                }
+                if let Some(b) = self.boarding.take() {
+                    if world::vehicle_of(m, ped) == Some(b.car) && self.car.guid() != Some(b.car) {
+                        world::leave_vehicle(m, ped, b.car);
+                        self.airborne_until = Some(Instant::now() + AIRBORNE);
+                    } else {
+                        world::stop(m, ped);
+                    }
+                    self.last_order = None;
+                }
+                if s.parked == Some(self.copy_instance) && let Some(car) = self.car.guid() {
+                    if !self.parked {
+                        ped_out(m, ped, car);
+                        world::set_exclusive_driver(m, car, Guid::NONE);
+                        world::set_velocity(m, car, Vector3::new(0.0, 0.0, 0.0));
+                        world::set_engine(m, car, false);
+                        self.last_order = None;
+                        self.driving_on = None;
+                        self.parked = true;
+                    }
+                    if me.is_some() && world::ped_in_seat(m, car, -1) == me {
+                        self.adopt(m, car);
+                        self.parked = false;
+                    }
+                } else {
+                    self.parked = false;
+                    self.drop_car(m, me, ped);
+                }
                 self.walk(m, ped, s);
             }
         }
@@ -665,6 +762,7 @@ impl Partner {
         if let Slot::Have { guid, .. } = self.car {
             if me.and_then(|p| world::vehicle_of(m, p)) == Some(guid) {
                 dlog!(Info, "partner", "you sit in the copy of their car {guid}: it stays, yours now");
+                world::set_exclusive_driver(m, guid, Guid::NONE);
                 world::set_invincible(m, guid, false);
                 if self.held {
                     world::freeze(m, guid, false);
@@ -705,6 +803,7 @@ impl Partner {
             return;
         }
         self.held = true;
+        self.boarding = None;
         self.counts.holds += 1;
         self.equipping = None;
         self.checked_weapon = None;
@@ -792,6 +891,7 @@ impl Partner {
         world::set_exclusive_driver(m, car, Guid::NONE);
         self.counts.adopted += 1;
         self.car = Slot::Empty;
+        self.parked = false;
         self.looks = None;
         self.last_seat_try = None;
     }
@@ -907,6 +1007,7 @@ impl Partner {
 
     /// Everything that belongs to one stand-in ped, forgotten.
     fn forget_ped(&mut self) {
+        self.boarding = None;
         self.ped = Slot::Empty;
         self.last_order = None;
         self.hidden = false;
@@ -982,18 +1083,23 @@ impl Partner {
                 // of the player's own model comes out invisible, so copy
                 // the player instead. The copy turns up where they stand.
                 let same = me.filter(|&p| world::model_of(m, p) == Some(model));
+                if same.is_some() && !self.no_clone && self.device_seen.is_some_and(|at| at.elapsed() < PHONE_SETTLE) {
+                    return false;
+                }
                 if same.is_some() && !self.no_clone && self.clone_marked.is_none() && clone_crashed_before() {
                     dlog!(Warn, "partner", "CLONE_PED crashed the game before ({} found): plain stand-ins from now, which may be invisible while you both play the same character; delete {} to try copying again", CLONE_MARK, CLONE_CRASHED);
                     self.no_clone = true;
                 }
-                if same.is_some() && !self.no_clone && crate::phone::in_hand_within(PHONE_SETTLE) {
-                    // Copying the player while the phone is out crashed the
-                    // game (2026-12-18, three times): wait until it is away.
-                    if !self.phone_wait_logged {
-                        self.phone_wait_logged = true;
-                        dlog!(Info, "partner", "waiting for the phone to be put away before copying your ped for the stand-in");
+                // CLONE_PED has crashed mid-device task. Check only a pending
+                // same-model spawn, without watching UI or running an idle timer.
+                if let Some(p) = same.filter(|_| !self.no_clone) {
+                    let task = larp_mod_api::natives::IS_PED_RUNNING_MOBILE_PHONE_TASK;
+                    if m.native_exists(task)
+                        && m.call(task, &larp_mod_api::Args::new().guid(p).int(0)).is_some_and(|r| r.bool())
+                    {
+                        self.device_seen = Some(Instant::now());
+                        return false;
                     }
-                    return false;
                 }
                 let mine = same.filter(|_| !self.no_clone).and_then(|p| world::coords(m, p).map(|c| (p, c)));
                 let spot = mine.map_or(at, |(_, c)| c);
@@ -1278,7 +1384,7 @@ impl Partner {
         };
         crate::moves::log_changes(self.prev_flags, s.flags);
         // In the water a go-to cannot follow them down: see moves.rs.
-        let order = crate::moves::water_order(at, s).unwrap_or_else(|| foot_order(at, heading, s));
+        let order = crate::moves::water_order(at, s).unwrap_or_else(|| settle(self.last_order.map(|(_, o)| o), foot_order(at, heading, s), s));
         // Down: kneel where they are.
         if s.has(flags::DOWNED) {
             self.reload = Reload::default();
@@ -1419,16 +1525,16 @@ impl Partner {
         if let Some(car) = ride {
             match shared {
                 Shared::Ride | Shared::Drive => {
+                    if self.boarding_wait(m, ped, car, v) { return; }
                     self.share(m, ped, car, shared == Shared::Drive, v.seat);
                     if self.seat(m, ped, car, v.seat) && shared == Shared::Drive {
                         self.car_looks(m, car, v);
-                    }
-                    if shared == Shared::Drive {
                         self.follow(m, car, v);
                     }
                     return;
                 }
                 Shared::BothAtWheel => {
+                    if v.entering { return; }
                     let (since, warned) = self.claimed.get_or_insert_with(|| {
                         dlog!(Info, "partner", "you and they are both at the wheel of your car {car}: a seat swap under way, waiting up to {} s for their state to catch up", CLAIM_GRACE.as_secs());
                         (Instant::now(), false)
@@ -1458,7 +1564,7 @@ impl Partner {
             dlog!(Info, "partner", "they are no longer in your car ({:.1} m apart at {speed:.0} m/s)", mine.map_or(-1.0, |(_, c)| world::flat_distance(c, at)));
         }
         match self.car {
-            Slot::Have { model, guid } if model != v.model => {
+            Slot::Have { model, guid } if changed_car(model, self.copy_instance, v) => {
                 dlog!(Info, "partner", "they changed vehicle ({model:016x} -> {:016x}): replacing the copy {guid}", v.model);
                 self.let_go_of_car(m, me, ped, guid);
             }
@@ -1469,7 +1575,11 @@ impl Partner {
             Slot::Have { guid, .. } => guid,
             Slot::Empty | Slot::Failed { .. } => {
                 if world::load_model(m, v.model) {
-                    let before = world::closest_vehicle(m, at, FIND_RADIUS, v.model);
+                    if !world::room_to_list() { return; }
+                    self.before_cars = world::listed_near(m, at, FIND_RADIUS + 2.0, true);
+                    let before = self.before_cars.iter().copied().find(|g| world::model_of(m, *g) == Some(v.model));
+                    self.copy_instance = v.instance;
+                    self.plate_attempt = false;
                     if let Some(b) = before {
                         dlog!(Info, "partner", "a vehicle of the same model ({b}) is already at their spot: it will not be taken for the copy");
                     }
@@ -1493,10 +1603,16 @@ impl Partner {
                 return;
             }
             Slot::Asked { model, at: asked_at, since, before, made, .. } => {
-                match made.or_else(|| world::closest_vehicle(m, asked_at, FIND_RADIUS, model).filter(|g| Some(*g) != before && Some(*g) != my_car)) {
+                let found = made.or_else(|| world::closest_vehicle_of(m, asked_at, FIND_RADIUS, model, &self.before_cars));
+                match found.filter(|g| Some(*g) != before && Some(*g) != my_car && world::ped_in_seat(m, *g, -1).is_none()) {
                     Some(guid) => {
-                        world::set_invincible(m, guid, true);
+                        self.before_cars.clear();
                         self.car = Slot::Have { guid, model };
+                        if changed_car(model, self.copy_instance, v) {
+                            self.let_go_of_car(m, me, ped, guid);
+                            return;
+                        }
+                        world::set_invincible(m, guid, true);
                         self.last_seat_try = None;
                         self.looks = None;
                         self.counts.car_spawns += 1;
@@ -1515,6 +1631,12 @@ impl Partner {
                 }
             }
         };
+        if v.seat == -1 && !self.plate_attempt && let Some(text) = &v.plate {
+            self.plate_attempt = true;
+            let applied = crate::vicehook::set_plate(car, text);
+            dlog!(Debug, "partner", "copy plate accepted: {applied}");
+        }
+        if self.boarding_wait(m, ped, car, v) { return; }
         let seated = self.seat(m, ped, car, v.seat);
         if v.seat == -1 {
             if seated && self.looks.is_none() {
@@ -1612,6 +1734,55 @@ impl Partner {
         }
     }
 
+    /// Entry is a visual cue. Do not move the car or force a seat while
+    /// the sender is still opening a door. Keep the direct seat path for
+    /// late joins, fast departures and seats the animation cannot reach.
+    fn boarding_wait(&mut self, m: &Mod, ped: Guid, car: Guid, v: &Vehicle) -> bool {
+        let now = Instant::now();
+        let speed = v.vel[0].hypot(v.vel[1]);
+        if let Some(b) = &mut self.boarding {
+            if (b.car, b.seat) != (car, v.seat) {
+                world::stop(m, ped);
+                self.boarding = None;
+            } else if let Some(occupant) = world::ped_in_seat(m, car, i32::from(v.seat)) {
+                if occupant != ped {
+                    // A local player or NPC took the seat mid-animation.
+                    world::stop(m, ped);
+                    self.last_seat_try = Some(now);
+                    self.boarding = None;
+                    return true;
+                }
+                if !v.entering { self.boarding = None; }
+                return v.entering;
+            } else if b.wait(v.entering, speed, now) {
+                return true;
+            } else if !v.entering {
+                self.boarding = None;
+                self.last_seat_try = None;
+                return false;
+            } else {
+                return true;
+            }
+        }
+        if !v.entering { return false; }
+        if speed <= 1.5 && (self.has_brain || !self.bare)
+            && self.last_seat_try.is_none_or(|t| t.elapsed() >= SEAT_EVERY)
+        {
+            self.last_seat_try = Some(now);
+            if i32::from(v.seat) < world::passenger_seats(m, car)
+                && world::ped_in_seat(m, car, i32::from(v.seat)).is_none()
+                && world::vehicle_of(m, ped).is_none()
+                && world::coords(m, ped).zip(world::coords(m, car)).is_some_and(|(a,b)| a.distance(b) <= 6.0)
+                && world::board_replica(m, ped, car, v.seat)
+            {
+                self.last_order = None;
+                self.boarding = Some(Boarding { car, seat: v.seat, start: now, confirmed: None });
+                dlog!(Debug, "partner", "playing door entry for seat {}", v.seat);
+            }
+        }
+        true
+    }
+
     /// Puts the stand-in in `seat` of `car` (tried at most once a second).
     /// True when it sits there.
     fn seat(&mut self, m: &Mod, ped: Guid, car: Guid, seat: i8) -> bool {
@@ -1681,6 +1852,7 @@ impl Partner {
         if me.and_then(|p| world::vehicle_of(m, p)) == Some(car) {
             dlog!(Info, "partner", "you are still in the copy of their car {car}: it stays here for you");
             ped_out(m, ped, car);
+            world::set_exclusive_driver(m, car, Guid::NONE);
             world::set_invincible(m, car, false);
         } else {
             world::delete(m, ped_out(m, ped, car), true);
@@ -1720,7 +1892,7 @@ impl Partner {
 
 /// Takes `ped` out of `car` before the car goes; gives back the car.
 fn ped_out(m: &Mod, ped: Guid, car: Guid) -> Guid {
-    if world::vehicle_of(m, ped).is_some()
+    if world::vehicle_of(m, ped) == Some(car)
         && let Some(at) = world::coords(m, ped)
     {
         world::stop(m, ped);
@@ -1767,6 +1939,16 @@ pub fn pull_toward(from: Vector3, to: Vector3) -> (f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switching_identical_models_replaces_the_old_copy() {
+        let mut v = Vehicle { instance: 3, model: 42, ..Default::default() };
+        assert!(changed_car(42, 2, &v));
+        assert!(!changed_car(42, 3, &v));
+        v.seat = 1;
+        assert!(!changed_car(42, 3, &v));
+        assert!(changed_car(43, 3, &v));
+    }
+
     #[test]
     fn gradual_car_damage_uses_the_last_applied_value() {
         assert!(!body_due(Some(0.99), Some(1.0)));
@@ -1839,6 +2021,34 @@ mod tests {
         // Another floor counts as far too.
         let s = PlayerState { pos: [0.5, 0.0, 5.0], ..Default::default() };
         assert!(matches!(foot_order(Vector3::new(0.0, 0.0, 0.0), 0.0, &s), Order::Snap { .. }));
+    }
+
+    #[test]
+    fn sprint_target_and_stop_do_not_keep_running_past_a_corner() {
+        let here = Vector3::new(0., 0., 0.);
+        let sprint = PlayerState { vel: [0., 8., 0.], flags: flags::SPRINTING, ..Default::default() };
+        let go = foot_order(here, 0., &sprint);
+        assert!(matches!(go, Order::Go { to, speed: 3., .. } if to.y == MAX_LEAD_M));
+        let stopped = PlayerState::default();
+        let final_step = settle(Some(go), Order::Hold, &stopped);
+        assert!(matches!(final_step, Order::Go { to, heading: Some(_), .. } if to == here));
+        assert!(worth_giving(Some((Duration::ZERO, go)), final_step));
+        assert_eq!(settle(Some(final_step), Order::Hold, &stopped), Order::Hold);
+        let walk = Order::Go { to: here, speed: 1., heading: None };
+        assert!(!worth_giving(Some((Duration::from_millis(50), go)), walk));
+        assert!(worth_giving(Some((Duration::from_millis(100), go)), walk));
+    }
+
+    #[test]
+    fn boarding_grace_ends_when_confirmed_moving_or_timed_out() {
+        let start = Instant::now();
+        let mut b = Boarding { car: Guid::NONE, seat: 0, start, confirmed: None };
+        assert!(b.wait(true, 0., start));
+        assert!(b.confirmed.is_none());
+        assert!(b.wait(false, 0., start + Duration::from_secs(1)));
+        assert!(!b.wait(false, 2., start + Duration::from_secs(1)));
+        assert!(!b.wait(false, 0., start + Duration::from_millis(1650)));
+        assert!(!b.wait(true, 0., start + Duration::from_secs(3)));
     }
 
     #[test]

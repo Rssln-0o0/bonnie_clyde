@@ -47,7 +47,7 @@ jobs:
           Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
           Copy-Item target/release/bc_coop_bot.exe dist/
           Copy-Item README.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
-          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/bc_coop/assets/FONT-LICENSE dist/
+          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE dist/
           "name=$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:

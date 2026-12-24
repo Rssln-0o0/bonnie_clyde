@@ -4,7 +4,7 @@ Source review only. No integrated build or game session has verified this pass.
 
 ## Entry points
 
-Open F1 on ViceHook, F7 on Larp, or the existing phone app when enabled. Custom key bindings still apply.
+Open F1 on ViceHook or F7 on Larp. Custom key bindings still apply.
 
 - Connect contains the mode, session code, host, last address, manual join, NAT punch and disconnect actions. A waiting host can see the LAN address.
 - Customization contains the display name, Auto / Jason / Lucia setting and partner HUD switch. Names take effect on the next join. Character selection sets the co-op role and does not replace the local story protagonist.
@@ -23,7 +23,7 @@ After six seconds without packets a guest refreshes the handshake every five sec
 
 ## One integrated test pass
 
-1. Check each page with keyboard and controller. Verify long names and addresses, guest read-only rules, LAN hosting, direct join, custom role and phone back navigation. Check 16:9 and ultrawide layouts if available.
+1. Check each page with keyboard and controller. Verify long names and addresses, guest read-only rules, LAN hosting, direct join, custom roles and back navigation. Check 16:9 and ultrawide layouts if available.
 2. Compare the tag near, behind cover, at 120 m and beyond. Check map tracking, driving, low health, downed, dead, revive, loot and wanted prompts. Check that game subtitles and notifications remain readable.
 3. Interrupt the link briefly. Compare packet age and state age, tag disappearance and live recovery. Repeat during a load. Check for duplicate shots, irreversible freezes, phantom pickups or unexpected money.
 4. Test a longer outage through the runner timeout. Check replacement of a different partner, fresh session rules, vehicle release and clean world resynchronization. Verify an intentional disconnect stays disconnected.

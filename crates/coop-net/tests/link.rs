@@ -729,3 +729,41 @@ fn props_booms_and_collections_go_to_the_right_side_once() {
     assert_eq!(at_host, vec![Event::Collected { prop: 4 }]);
     assert_eq!(at_guest, vec![Event::Boom(boom)]);
 }
+
+#[test]
+fn appearance_round_trips_once_both_ways_at_the_packet_limit() {
+    let (host, guest) = pair("", "");
+    assert!(until(|| host.view().status == Status::Connected && guest.view().status == Status::Connected));
+    let mut keys = Vec::new();
+    for i in 1..=64u8 {
+        let mut key = [i; 12];
+        key[11] = 255;
+        keys.extend(key);
+    }
+    let parts: Vec<_> = (1..=192u32).flat_map(u32::to_le_bytes).collect();
+    for (vehicle, bytes) in [(None, &keys), (Some(u32::MAX), &parts)] {
+        let msg = Msg::Style { id: u32::MAX, model: u64::MAX, vehicle, data: coop_net::b64_encode(bytes) };
+        assert!(encode(&msg).len() <= coop_net::MAX_PACKET);
+        assert_eq!(decode(&encode(&msg)), Some(msg));
+    }
+    assert!(guest.send_style(99, None, &keys));
+    assert!(host.send_style(42, Some(3), &parts));
+    let mut got = Vec::new();
+    assert!(until(|| {
+        got.extend(host.events());
+        got.extend(guest.events());
+        got.iter().filter(|e| matches!(e, Event::Style { .. })).count() >= 2
+    }));
+    std::thread::sleep(Duration::from_millis(100));
+    got.extend(host.events());
+    got.extend(guest.events());
+    assert_eq!(got.iter().filter(|e| matches!(e, Event::Style { .. })).count(), 2);
+    assert!(got.iter().any(|e| matches!(e, Event::Style { model: 99, vehicle: None, bytes, .. } if bytes == &keys)));
+    assert!(got.iter().any(|e| matches!(e, Event::Style { model: 42, vehicle: Some(3), bytes, .. } if bytes == &parts)));
+    assert!(!guest.send_style(99, None, &[1; 12]));
+    assert!(!host.send_style(42, Some(0), &parts));
+    assert!(!host.send_style(42, Some(3), &[1; 772]));
+    assert!(!host.send_style(42, Some(3), &[1; 8]));
+    assert!(!host.send_style(42, Some(3), &[0; 4]));
+    assert!(!host.send_style(42, Some(3), &[1; 3]));
+}

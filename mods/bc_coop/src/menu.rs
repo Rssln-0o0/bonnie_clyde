@@ -1,4 +1,4 @@
-//! The co-op menu (F7 under larp, F1 under ViceHook, or the phone app):
+//! The co-op menu (F7 under larp, F1 under ViceHook):
 //! its items, and the fields typed into from it.
 
 use coop_net::{DEFAULT_PORT, Role, Status};
@@ -9,7 +9,7 @@ use larp_mod_api::Mod;
 use crate::commands::Action;
 use crate::debug::{self, Level};
 use crate::settings::{KeyFor, MENU_KEYS, Rule, Set, key_by_name, key_name, on_off};
-use crate::{Coop, companion, follow, phone, rules_now};
+use crate::{Coop, companion, follow, rules_now};
 
 /// A field typed into from the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,35 +392,6 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             if ui.toggle("Offer to jump to host after cutscenes", &mut catch_up) {
                 actions.push(Action::Set(Set::CatchUp(catch_up)));
             }
-            let mut phone_app = settings.phone_app;
-            if ui.toggle("VISE phone app (this launch)", &mut phone_app) {
-                actions.push(Action::Set(Set::PhoneApp(phone_app)));
-            }
-            ui.submenu("Phone app screen position", |ui| {
-                // Starts from where the app is drawn now; each change moves it at
-                // once, so it can be lined up on the phone by eye.
-                let start = settings.phone_screen.or_else(phone::shown_rect).unwrap_or(phone::VISE_DEFAULT);
-                let mut r = start.map(i32::from);
-                let mut changed = ui.number("Left edge (thousandths)", &mut r[0], 0, 990, 5);
-                changed |= ui.number("Top edge", &mut r[1], 0, 990, 5);
-                changed |= ui.number("Width", &mut r[2], 20, 1000, 5);
-                changed |= ui.number("Height", &mut r[3], 20, 1000, 5);
-                if changed {
-                    actions.push(Action::Set(Set::PhoneScreen(Some(phone::clamp_rect(r)))));
-                }
-                if ui.button("Back to automatic") {
-                    actions.push(Action::Set(Set::PhoneScreen(None)));
-                }
-                ui.info(if settings.phone_screen.is_some() { "Set by hand" } else { "Automatic" }, phone::rect_text(start));
-                // Research for drawing the app on the phone's own screen: see
-                // docs/phone-in-phone.md.
-                if ui.button("Test: paint the phone's screen") {
-                    actions.push(Action::PhoneGlassTest);
-                }
-                if ui.button("Test: open the picture app") {
-                    actions.push(Action::PhonePictureAppTest);
-                }
-            });
             ui.submenu("Experimental probes (save first)", |ui| {
                 let mut i = companion::Perschar::ALL.iter().position(|p| *p == settings.companion_perschar).unwrap_or(0);
                 if ui.choice("Companion PERSCHAR lookup (host)", &mut i, &companion::Perschar::LABELS) {

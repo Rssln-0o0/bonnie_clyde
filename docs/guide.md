@@ -10,7 +10,6 @@ Every feature, command and setting. To install the mod and start a session, see 
 - [Commands](#commands)
 - [Playing together: the host's rules](#playing-together)
 - [On VODKA (ViceHook)](#on-vodka-vicehook)
-- [The Co-op app on the phone](#the-co-op-app-on-the-phone)
 
 ## What each feature does
 
@@ -59,7 +58,6 @@ Every feature, command and setting. To install the mod and start a session, see 
 - **Version check:** a host refuses a different protocol and names both versions. A different build with the same protocol gets a warning.
 - **Sending a log:** if your last game crashed, the mod says so when your partner joins. `mod coop log send` (or the co-op menu, Send a log to my partner) sends that log, with the game's crash report at its top, to your partner, whose game keeps it in its `logs` folder as `partner-<name>-<file>`. `mod coop log send current` sends this game's log. Nothing is sent unless you ask.
 - **Session summary:** when a session ends, the log gets a short report: length, link quality, downs, revives, rides and each feature's counts.
-- **The menu on the phone** (VODKA with [VISE](https://github.com/letilav0/VISE)): a **Co-op** app on the game's own phone opens the co-op menu on the phone's screen. See [The Co-op app on the phone](#the-co-op-app-on-the-phone).
 
 ## Not yet
 
@@ -77,7 +75,7 @@ Every feature, command and setting. To install the mod and start a session, see 
 
 ## Commands
 
-In the game, press **F7** for the menu (**F1** on VODKA, or the **Co-op** app on the phone with VISE), or use the F9 console (larp only):
+In the game, press **F7** for the menu (**F1** on VODKA), or use the F9 console (larp only):
 
 | Command | What it does |
 |---|---|
@@ -172,32 +170,3 @@ With VISE, read `VODKA\bc_coop` for `mods\bc_coop` below.
 - `ViceHook.log` in `mods` records whether `bc_coop.asi` loaded. The mod's own log is in `mods\bc_coop\logs`.
 
 On Larp you can copy a new build over the old one while the game runs, and Larp swaps it within a second or so.
-
-## The Co-op app on the phone
-
-With [VISE](https://github.com/letilav0/VISE) installed (the VI Script Extender, which [FruitBowl](https://github.com/lethaltoast/FruitBowl) also uses), the co-op menu is an app on the game's phone:
-
-1. Take out the phone. The home screen has a **Co-op** tile: two neon players and a pad (`mods/bc_coop/assets/phone_icon.png`).
-2. Open it. The co-op menu fills the phone's screen, with your session in the bar along its top. Up and Down move, Left and Right change a value, Enter acts, as in the F1 menu.
-3. **Backspace** at the top of the menu goes back to the phone's home screen. Putting the phone away closes the app.
-
-While the app is up, only the app answers: the phone behind it and the player don't move. Each frame the mod switches off the phone's own controls (`INPUT_PHONE`, `INPUT_CELLPHONE_*`) and the play controls (`DISABLE_CONTROL_ACTION`, as VISE's own menus do), for the keyboard and every controller. The app takes its keys straight from ViceHook, so it still hears them.
-
-**Controller:** the d-pad or left stick moves and changes a value, **A** chooses, **B** goes back. The app reads the controller two ways: from ViceHook (Xbox/XInput pads and the SDL pads it sees), and from the game's own menu controls (`GAME_MENU_*`, `SCRIPT_PAD_*`, `FRONTEND_*`, as VISE's menus read them), so any controller the game itself works with works in the app, PlayStation pads and Steam Input included. Only the phone's own back (`GAME_MENU_CANCEL`, `FRONTEND_CANCEL`) is switched off while the app is up, so B goes back in the app and doesn't put the phone away; the app reads B through `SCRIPT_RRIGHT` instead. The log says which one was heard ("controller: …"). The keys along the bottom of the app follow whichever you used last. Typing a name or an address needs the keyboard. The first time the phone would have seen one of its controls while the app is up, the log names it ("held from the phone while the Co-op app is up").
-
-**F1** still opens the menu on the left side of the screen, for when the phone can't be used (a mission or a cutscene can take it away) or VISE isn't installed. Settings > **Co-op app on the phone (VISE)** turns the tile off and on (`phone_app=false` in `settings.txt`).
-
-VISE knows where the phone's screen is on a 16:9 window. On a wider one (21:9, 32:9) the mod puts it in the 16:9 middle of the window. If the menu still isn't on the phone's screen, open the app and go to Settings > **Phone app screen position**: Left/Right on **Left edge**, **Top edge**, **Width** and **Height** move the menu at once, so you can line it up by eye. **Back to automatic** undoes it. It's kept as `phone_screen=x,y,w,h` (fractions of the window) in `settings.txt`.
-
-To install VISE on VODKA:
-
-1. Close the game and the launcher.
-2. Download `VISE-Runner-Bundle-*-windows-x64.zip` from [VISE's releases](https://github.com/letilav0/VISE/releases/latest), extract it, and run `Install-VISE.cmd /install "<VODKA folder>" --no-trainer` (leave out `--no-trainer` for VISE's own trainer menu on Insert). It puts `xinput1_4.dll`, `vise_core.dll`, its own `ViceHook.dll`, `vise.ini`, `plugins\` and `scripts\` beside `vodka.exe`.
-3. Move the old `mods\ViceHook.dll` out of `mods` (for example to `mods_disabled_external\`), so only VISE's ViceHook loads.
-4. Move `bc_coop.asi` and `bc_coop.pdb` from `mods` into `plugins`. The mod's settings and logs then live in `VODKA\bc_coop\` (beside VISE's `ViceHook.dll`): copy `mods\bc_coop\settings.txt` there to keep your settings.
-
-`tools\test.ps1 -Install` sees `vise_core.dll` and installs into `plugins` by itself. The mod finds `vise_core.dll` in the game by itself. Its log says what it found (lines from `phone`), and why there's no tile when there isn't one. VISE's own log is `vise.log` beside `vodka.exe`.
-
-The app is drawn as a phone screen: round corners on the glass, a status bar, a header with the icon and the page's name, full-width rows with the choice in pink and values in cyan, messages as a toast and the keys along the bottom. It needs VISE's ViceHook (its fonts, shapes and pictures); an older ViceHook gets the plain menu panel on the phone instead. `tools\preview_phone_app.py` draws a Settings page as the app lays it out, without the game (see the file for the two commands).
-
-How it works: VISE gives native plugins the same game-UI table its Luau scripts use (`vise_core_get_gameui_api`). The mod adds the tile with `phone_app_add`, hands it the icon's pixels (`picture_rgba`, from `assets/phone_icon.rgba`, which is `phone_icon.png` unpacked), and learns of a tap from `phone_app_poll`. The game's phone has no screen for a mod's own app, so the menu is drawn over the phone's screen (`phone_screen_rect`), the way VISE's `phone_app.luau` and FruitBowl's apps do, and the phone is marked as taken (`phone_overlay_set`) while it's there. That only works under ViceHook: on larp, F7 opens the menu as before.

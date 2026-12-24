@@ -136,6 +136,9 @@ pub const NATIVES: &[(&str, u64)] = &[
     ("_SET_EMERGENCY_VEHICLE_SIREN_STATE", n::_SET_EMERGENCY_VEHICLE_SIREN_STATE),
     ("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS),
     ("TASK_ENTER_VEHICLE", n::TASK_ENTER_VEHICLE),
+    ("IS_PED_GETTING_INTO_A_VEHICLE", n::IS_PED_GETTING_INTO_A_VEHICLE),
+    ("GET_VEHICLE_PED_IS_ENTERING", n::GET_VEHICLE_PED_IS_ENTERING),
+    ("GET_SEAT_PED_IS_TRYING_TO_ENTER", n::GET_SEAT_PED_IS_TRYING_TO_ENTER),
     ("TASK_LEAVE_VEHICLE", n::TASK_LEAVE_VEHICLE),
     ("TASK_VEHICLE_DRIVE_WANDER", n::TASK_VEHICLE_DRIVE_WANDER),
     ("SET_DRIVE_TASK_CRUISE_SPEED", n::SET_DRIVE_TASK_CRUISE_SPEED),
@@ -529,6 +532,15 @@ pub fn rotation(m: &Mod, entity: Guid) -> Option<Vector3> {
 pub fn set_rotation(m: &Mod, entity: Guid, degrees: Vector3) {
     let r = Vector3::new(degrees.x.to_radians(), degrees.y.to_radians(), degrees.z.to_radians());
     nat!(m, SET_ENTITY_ROTATION, &Args::new().guid(entity).vector(r).int(2).bool(true));
+}
+
+/// Only advertise a nearby empty seat. Carjacking is not a boarding cue.
+pub fn entering(m: &Mod, ped: Guid, at: Vector3) -> Option<(Guid, i8)> {
+    if !nat!(m, IS_PED_GETTING_INTO_A_VEHICLE, &Args::new().guid(ped))?.bool() { return None; }
+    let car = nat!(m, GET_VEHICLE_PED_IS_ENTERING, &Args::new().guid(ped).bool(false))?.guid();
+    if !car.is_some() || !exists(m, car) || coords(m, car)?.distance(at) > 5.0 { return None; }
+    let seat = nat!(m, GET_SEAT_PED_IS_TRYING_TO_ENTER, &Args::new().guid(ped))?.int();
+    ((-1..passenger_seats(m, car)).contains(&seat) && ped_in_seat(m, car, seat).is_none()).then_some((car, seat as i8))
 }
 
 /// The vehicle `ped` is in or getting into.
@@ -1003,6 +1015,12 @@ pub fn free_passenger_seat(m: &Mod, vehicle: Guid) -> Option<i32> {
 /// walks to the seat's door, opens it and sits.
 pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
     nat!(m, TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
+}
+
+/// Limit the replica animation so an interrupted entry cannot keep walking
+/// towards a car after the peer cancels.
+pub fn board_replica(m: &Mod, ped: Guid, car: Guid, seat: i8) -> bool {
+    nat!(m, TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(car).int(3000).int(i32::from(seat)).float(1.0).int(1)).is_some()
 }
 
 /// `TASK_LEAVE_VEHICLE(ped, vehicle, 0, none, 0, 0)`.

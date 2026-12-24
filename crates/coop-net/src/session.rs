@@ -189,6 +189,7 @@ pub enum Event {
     /// On the host: the guest walked into its copy of pickup `prop`.
     Collected { prop: u16 },
     Site(crate::Site),
+    Style { id: u32, model: u64, vehicle: Option<u32>, bytes: Vec<u8> },
     Roster { round: u32, ids: Vec<u16> },
     Refresh,
     /// On the host: the guest's game had an explosion the guest caused;
@@ -704,6 +705,12 @@ impl Session {
 
     pub fn request_refresh(&self) -> bool {
         !self.hosting && self.send_once(&Msg::Refresh { id: self.next_id() })
+    }
+
+    pub fn send_style(&self, model: u64, vehicle: Option<u32>, bytes: &[u8]) -> bool {
+        crate::valid_style(model, vehicle, bytes) && self.send_once(&Msg::Style {
+            id: self.next_id(), model, vehicle, data: b64_encode(bytes),
+        })
     }
 
     pub fn send_site(&self, change: crate::Site) -> bool {
@@ -1258,6 +1265,7 @@ fn kind(msg: &Msg) -> &'static str {
         Msg::Roster { .. } => "roster",
         Msg::Refresh { .. } => "refresh",
         Msg::Site { .. } => "site",
+        Msg::Style { .. } => "style",
         Msg::BoomAsk { .. } => "boom ask",
         Msg::Hazards { .. } => "hazards",
         Msg::HazardAsk { .. } => "hazard ask",
@@ -1615,7 +1623,7 @@ impl Link {
             }
             Msg::Pong { id, wall } => take_pong(&mut s, id, wall),
             Msg::Mark { id, note } => take_mark(&mut s, id, note),
-            once @ (Msg::Site { .. }
+            once @ (Msg::Style { .. } | Msg::Site { .. }
             | Msg::Hit { .. }
             | Msg::Revive { .. }
             | Msg::Payout { .. }
@@ -1735,7 +1743,7 @@ impl Link {
                     }
                     Msg::Pong { id, wall } => take_pong(&mut s, id, wall),
                     Msg::Mark { id, note } => take_mark(&mut s, id, note),
-                    once @ (Msg::Site { .. }
+                    once @ (Msg::Style { .. } | Msg::Site { .. }
                     | Msg::Roster { .. }
                     | Msg::NpcHit { .. }
                     | Msg::Hit { .. }
@@ -2028,6 +2036,10 @@ fn take_once(s: &mut Shared, msg: Msg) {
         Msg::Boom { id, boom } if boom.is_sane() => (20, id, Event::Boom(boom)),
         Msg::Roster { id, round, ids } if valid_roster(&ids) => (25, id, Event::Roster { round, ids }),
         Msg::Refresh { id } => (26, id, Event::Refresh),
+        Msg::Style { id, model, vehicle, data } => {
+            let Some(bytes) = b64_decode(&data).filter(|b| crate::valid_style(model, vehicle, b)) else { return };
+            (27, id, Event::Style { id, model, vehicle, bytes })
+        }
         Msg::Site { id, change } if change.valid() => (24, id, Event::Site(change)),
         Msg::Collect { id, prop } if prop != 0 => (21, id, Event::Collected { prop }),
         Msg::BoomAsk { id, boom } if boom.is_sane() => (22, id, Event::BoomAsked(boom)),

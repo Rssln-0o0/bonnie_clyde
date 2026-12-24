@@ -20,6 +20,7 @@ const WAYPOINT_MOVED_M: f32 = 2.0;
 
 /// What the HUD shows this frame.
 pub struct Info<'a> {
+    pub ping_ms: Option<f32>,
     pub loot: Option<String>,
     pub fresh: bool,
     pub name: &'a str,
@@ -62,6 +63,14 @@ pub fn health_share(s: &PlayerState) -> Option<f32> {
 /// Metres, or kilometres past one.
 pub fn distance_text(m: f32) -> String {
     if m < 1000.0 { format!("{m:.0} m") } else { format!("{:.1} km", m / 1000.0) }
+}
+
+fn ping_text(ms: Option<f32>) -> String {
+    match ms.filter(|v| v.is_finite() && *v >= 0.0) {
+        Some(v) if v > 999.0 => "999+ ms".into(),
+        Some(v) => format!("{v:.0} ms"),
+        None => "-- ms".into(),
+    }
 }
 
 fn tag_scale(gap: f32) -> Option<f32> {
@@ -176,9 +185,10 @@ impl Hud {
         let Some((x, y)) = world::screen_point(m, head) else { return };
         if !(0.10..=0.90).contains(&x) || !(0.07..=0.98).contains(&y) { return; }
         let status = if them.dead { " OUT" } else if them.has(flags::DOWNED) { " DOWN" } else { "" };
-        let text = format!("{}{}   {}", info.name, status, distance_text(gap));
+        let text = if status.is_empty() { info.name.to_owned() } else { format!("{} · {}", status.trim(), info.name) };
+        let metrics = format!("{} / {}", distance_text(gap), ping_text(info.ping_ms));
         let hp = if status.is_empty() { health_share(them) } else { Some(0.0) };
-        vicehook::partner_tag(&text, x, y, scale, hp, !status.is_empty());
+        vicehook::partner_tag(&text, &metrics, [x, y], scale, hp, !status.is_empty());
     }
 
     fn panel(&mut self, m: &Mod, info: &Info, them: &PlayerState, at: Vector3) {
@@ -188,6 +198,7 @@ impl Hud {
             None => "?".into(),
         };
         p.pair(info.name, place, Tone::Value);
+        p.pair("Ping", ping_text(info.ping_ms), Tone::Dim);
         if let Some(line) = &info.loot {
             p.pair("Loot", line.clone(), Tone::Good);
         }
@@ -203,7 +214,7 @@ impl Hud {
             p.pair("Wanted", "*".repeat(usize::from(them.wanted)), Tone::Warn);
         }
         if let Some(v) = &them.vehicle {
-            p.text(if v.seat == -1 { " driving" } else { " riding" }, Tone::Dim);
+            p.text(if v.entering { " boarding" } else if v.seat == -1 { " driving" } else { " riding" }, Tone::Dim);
         }
         if let Some((text, urgent)) = &info.prompt {
             p.rule();
@@ -216,6 +227,15 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_or_invalid_latency_never_looks_like_zero() {
+        for ms in [None, Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
+            assert_eq!(ping_text(ms), "-- ms");
+        }
+        assert_eq!(ping_text(Some(41.9)), "42 ms");
+        assert_eq!(ping_text(Some(1002.0)), "999+ ms");
+    }
 
     #[test]
     fn tag_only_within_visible_range() {

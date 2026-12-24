@@ -15,6 +15,7 @@ pub const CARS: u16 = 128;
 pub const STREET: u16 = 256;
 pub const POLICE: u16 = 512;
 pub const PAYMENTS: u16 = 1024;
+pub const APPEARANCE: u16 = 2048;
 pub const OPTIONS: &[(&str, u16)] = &[
     ("Partner replica", PLAYER), ("Weapons", WEAPONS), ("Partner vehicles", CARS),
     ("Street traffic and NPCs", STREET), ("Shared pursuit", POLICE),
@@ -73,6 +74,7 @@ impl Roam {
     pub fn offer(&self, available: u16) -> u16 {
         let mut mask = available & !self.disabled;
         if mask & STREET == 0 || mask & PLAYER == 0 { mask &= !COMBAT; }
+        if mask & PLAYER == 0 { mask &= !APPEARANCE; }
         if mask & PROPS == 0 { mask &= !SITES; }
         if self.payments { mask |= PAYMENTS; }
         mask
@@ -215,6 +217,23 @@ mod tests {
         assert!(r.guard_story);
         r.reset();
         assert!(!r.guard_story);
+    }
+
+    #[test]
+    fn appearance_requires_both_preferences_and_a_partner_replica() {
+        use crate::feature::Feature;
+        let mut features = crate::feature::Features::default();
+        let off = features.offer();
+        assert_eq!(off & APPEARANCE, 0);
+        features.appearance.restore("sync_appearance", "true");
+        let on = features.offer();
+        assert_ne!(on & APPEARANCE, 0);
+        assert_eq!(off & on & APPEARANCE, 0);
+        let mut host = Roam { disabled: PLAYER, ..Default::default() };
+        assert_eq!(host.offer(on) & APPEARANCE, 0);
+        host.disabled = CARS;
+        assert_ne!(host.offer(on) & APPEARANCE, 0);
+        assert_eq!(host.offer(on) & CARS, 0);
     }
 
     #[test]

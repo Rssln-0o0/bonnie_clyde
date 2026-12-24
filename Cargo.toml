@@ -3,7 +3,7 @@ resolver = "3"
 members = ["vendor/larp-mod-api", "crates/coop-net", "crates/bc_coop_bot", "mods/bc_coop"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

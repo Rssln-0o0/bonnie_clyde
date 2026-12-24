@@ -20,15 +20,25 @@ One player hosts. The other joins by address. Take Jason and Lucia out for a dri
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
 > [!WARNING]
-> **0.1.1 is experimental and uses protocol 9.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+> **0.2.0 is experimental and uses protocol 10.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
 
-## 0.1.1 performance changes
+## Development menu
+
+The working tree uses the standalone menu. Open it with **F1** on VODKA, **F7** on Larp, or **right shoulder + D-pad left**. The ViceHook overlay uses a custom sunset banner, rounded selection rows and controller hints. Larp uses its built-in panel renderer. No in-game app or UI watchers are needed.
+
+## Appearance and personal cars in development
+
+The working tree uses **protocol 10**. Both players need matching development builds. Published 0.1.1 clients use protocol 9 and cannot join.
+
+For outfit and customization testing use ViceHook 0.31.0 on both PCs. In Free Roam, both players must enable **Advanced → Experimental features → Sync outfits & vehicle parts**. This saved option starts off. Keep **Partner replica** enabled, plus **Partner vehicles** for vehicle parts. The mod tries to mirror Jason and Lucia’s wearable items and the driver’s compatible paint, wheels and other installed parts. Hair depends on what the game reports. Tattoos and exact appearance matching remain unverified.
+
+Vehicle identity, early plate copying and short parking retention are part of the vehicle sync path. Drive your personal car to share it. A stopped car already visible to your partner can stay nearby for up to 90 seconds, within 80 metres of the driver. This does not synchronize garage lists, ownership, purchases or the position of an unattended car. See the [two-player test checklist](docs/appearance-vehicles.md) before testing on a save you care about.
+
+## Offline performance
 
 With no session and the menu closed, the mod listens for shortcuts and skips normal game-state sampling. Explicit tests and post-session cleanup can still run. A newly attached controller may take up to half a second to register.
 
-The experimental VISE phone app is off on each launch, including upgrades. Enable it under **Advanced → Settings and controls → VISE phone app (this launch)**. Restart the game to unload phone watchers after testing. The regular menu works without the phone.
-
-See [release notes and performance test steps](RELEASE.md). Please compare the same route with the plugin disabled and enabled before hosting. In-game frame rates still need validation.
+See the [0.2.0 test notes](RELEASE.md) for changes and limitations. Please compare the same route with the plugin disabled and enabled before hosting. In-game frame rates still need validation.
 
 ## What to try
 
@@ -67,7 +77,9 @@ To uninstall, close the game and remove the installed mod and any matching optio
 4. For a direct internet connection, the host may need UDP forwarding. You can also try **Direct connection (NAT punch)** together. If joining fails, check the address, port, firewall and code on both PCs.
 5. Meet within **250 m**. Open **Diagnostics → World sync** and check the negotiated channels before starting a robbery.
 
-The shared street stays active until you move beyond 320 m. Map tracking works farther away. On ViceHook the overhead tag shows name, health and distance up to 120 m when visible. Larp uses a panel fallback.
+The shared street stays active until you move beyond 320 m. Map tracking works farther away. On ViceHook the overhead tag shows name, distance and smoothed round-trip ping above the health bar when your partner is visible within 120 m. A missing sample shows as **-- ms**. Larp uses a panel fallback.
+
+In development builds the partner can use the game’s car door and seat animation when entering a nearby, slow vehicle. A confirmed seat can still snap into place when joining late, moving away quickly or recovering from a failed animation. Use matching builds on both PCs.
 
 > [!IMPORTANT]
 > The story guard covers known mission scripts only. On VODKA, detection can end the co-op session after a mission starts. Avoid story triggers. Never rely on the guard to protect a save.
@@ -125,6 +137,6 @@ For ViceHook, copy `target\release\bc_coop.dll` as `bc_coop.asi`. Give both play
 
 - **[TalonEye](https://github.com/TalonEye)** and the original contributors created [Wanted Together](https://github.com/TalonEye/gta6coop), including the two-player networking, player replication, runner support and testing tools. This project started from [commit c42d524](https://github.com/TalonEye/gta6coop/commit/c42d524). See the [original README](https://github.com/TalonEye/gta6coop/blob/c42d524/README.md) and [upstream notes](UPSTREAM.md).
 - **[Rssln-0o0](https://github.com/Rssln-0o0)** maintains Bonnie & Clyde and its free-roam changes.
-- See [Attribution](ATTRIBUTION.md) for SixM, TideOPL, RAGEngineer and contributors, DejaVu fonts and the applicable notices.
+- See [Attribution](ATTRIBUTION.md) for credits and licensing notices for SixM, TideOPL, RAGEngineer and contributors.
 
 Distributed under [GPL-3.0-or-later](LICENSE). This is an unofficial fan project, independent of Rockstar Games, Take-Two Interactive and the upstream developers.
