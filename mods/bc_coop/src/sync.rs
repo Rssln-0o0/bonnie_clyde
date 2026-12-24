@@ -141,6 +141,8 @@ fn arr(v: Vector3) -> [f32; 3] {
 /// the frame one leaves) and the last aim point.
 #[derive(Default)]
 pub struct Latch {
+    car: CarIdentity,
+    stopped: Option<Stop>,
     overrides: std::collections::HashMap<u32, bool>,
     // Only query the native on a change of weapon, including the first shot
     // after a switch between outgoing snapshots.
@@ -223,6 +225,7 @@ impl Latch {
 
     /// A load or scene transition must not fire queued shots on return.
     pub fn interrupt(&mut self) {
+        self.stopped = None;
         self.observed = None;
         self.shots = 0;
         self.quiet = 0;
@@ -243,6 +246,89 @@ impl Latch {
     }
 }
 
+struct Stop {
+    instance: u32,
+    model: u64,
+    at: Vector3,
+    since: Instant,
+    check: Instant,
+}
+
+impl Stop {
+    fn from_driver(v: &Vehicle, now: Instant) -> Option<Self> {
+        (!v.entering && v.seat == -1 && v.vel.iter().map(|x| x * x).sum::<f32>() < 1.0).then(|| Self {
+            instance: v.instance, model: v.model, at: Vector3::new(v.pos[0], v.pos[1], v.pos[2]), since: now, check: now,
+        })
+    }
+
+    fn nearby(&self, pos: Vector3, now: Instant) -> bool {
+        now.duration_since(self.since) < Duration::from_secs(90) && self.at.distance(pos) < 80.0
+    }
+}
+
+impl Latch {
+    pub fn sampled_car(&self) -> Option<Guid> {
+        self.car.guid
+    }
+
+    pub fn parked_car(&self, state: Option<&PlayerState>) -> Option<Guid> {
+        state?.parked.filter(|id| *id == self.car.instance).and(self.car.guid)
+    }
+
+    fn parking(&mut self, m: &Mod, pos: Vector3, v: Option<&Vehicle>, scene: bool) -> Option<u32> {
+        let now = Instant::now();
+        if scene {
+            self.stopped = None;
+        } else if let Some(v) = v {
+            // Approaching the same parked car is reversible until seated.
+            if !v.entering || self.stopped.as_ref().is_none_or(|p| p.instance != v.instance || p.model != v.model) {
+                self.stopped = Stop::from_driver(v, now);
+            }
+            return None;
+        }
+        let stop = self.stopped.as_mut()?;
+        let car = self.car.guid?;
+        if stop.instance != self.car.instance || !stop.nearby(pos, now) {
+            self.stopped = None;
+            return None;
+        }
+        if stop.check <= now {
+            stop.check = now + Duration::from_secs(1);
+            if !world::exists(m, car) || world::model_of(m, car) != Some(stop.model)
+                || world::ped_in_seat(m, car, -1).is_some()
+                || world::coords(m, car).is_none_or(|p| p.distance(stop.at) > 3.0) {
+                self.stopped = None;
+                return None;
+            }
+        }
+        Some(self.car.instance)
+    }
+}
+
+#[derive(Default)]
+struct CarIdentity {
+    guid: Option<Guid>,
+    instance: u32,
+    plate: Option<String>,
+    read: Option<Instant>,
+}
+
+impl CarIdentity {
+    fn observe(&mut self, car: Guid, now: Instant, read: impl FnOnce() -> Option<String>) {
+        if self.guid != Some(car) {
+            self.guid = Some(car);
+            self.instance = self.instance.wrapping_add(1).max(1);
+            self.read = None;
+            self.plate = None;
+        }
+        let interval = if self.plate.is_some() { Duration::from_secs(5) } else { Duration::from_millis(500) };
+        if self.read.is_none_or(|last| now.duration_since(last) >= interval) {
+            self.read = Some(now);
+            if let Some(text) = read() { self.plate = Some(text); }
+        }
+    }
+}
+
 /// This player's state now; `None` until the game has a player in the world.
 pub fn sample(m: &Mod, me: Guid, latch: &mut Latch) -> Option<PlayerState> {
     use coop_net::flags as f;
@@ -250,10 +336,15 @@ pub fn sample(m: &Mod, me: Guid, latch: &mut Latch) -> Option<PlayerState> {
         latch.interrupt();
         return None;
     };
-    let vehicle = world::vehicle_of(m, me).and_then(|car| {
-        let seat = world::seat_of(m, me, car).unwrap_or(-1);
-        let driver = seat == -1;
+    let seated = world::vehicle_of(m, me).and_then(|car| Some((car, world::seat_of(m, me, car)?)));
+    let entering = seated.is_none();
+    let vehicle = seated.or_else(|| world::entering(m, me, pos)).and_then(|(car, seat)| {
+        latch.car.observe(car, Instant::now(), || crate::vicehook::plate(car));
+        let driver = !entering && seat == -1;
         Some(Vehicle {
+            entering,
+            instance: latch.car.instance,
+            plate: latch.car.plate.clone(),
             model: world::model_of(m, car)?,
             seat,
             pos: arr(world::coords(m, car)?),
@@ -292,6 +383,7 @@ pub fn sample(m: &Mod, me: Guid, latch: &mut Latch) -> Option<PlayerState> {
         vel: arr(world::velocity(m, me).unwrap_or(Vector3::new(0.0, 0.0, 0.0))),
         heading: world::heading(m, me).unwrap_or(0.0),
         model: world::model_of(m, me).unwrap_or(0),
+        parked: latch.parking(m, pos, vehicle.as_ref(), scene),
         vehicle,
         scene,
         dead: world::is_dead(m, me),
@@ -929,6 +1021,38 @@ impl WorldSync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parking_excludes_moving_cars_passengers_and_expired_stops() {
+        let now = Instant::now();
+        let mut v = Vehicle { seat: -1, ..Default::default() };
+        let stop = Stop::from_driver(&v, now).unwrap();
+        assert!(stop.nearby(Vector3::new(20.0, 0.0, 0.0), now));
+        assert!(!stop.nearby(Vector3::new(81.0, 0.0, 0.0), now));
+        assert!(!stop.nearby(stop.at, now + Duration::from_secs(90)));
+        v.entering = true;
+        assert!(Stop::from_driver(&v, now).is_none());
+        v.entering = false;
+        v.seat = 0;
+        assert!(Stop::from_driver(&v, now).is_none());
+        v.seat = -1;
+        v.vel[1] = 2.0;
+        assert!(Stop::from_driver(&v, now).is_none());
+    }
+
+    #[test]
+    fn plate_is_cached_but_not_carried_to_the_next_vehicle() {
+        let mut seen = CarIdentity::default();
+        let now = Instant::now();
+        let car = Guid { low: 1, high: 5 };
+        seen.observe(car, now, || Some("ABC  123".into()));
+        seen.observe(car, now, || panic!("read again"));
+        let first = seen.instance;
+        assert_ne!(first, 0);
+        seen.observe(Guid { low: 2, ..car }, now, || None);
+        assert_ne!(first, seen.instance);
+        assert!(seen.plate.is_none());
+    }
+
     use super::*;
 
     #[test]

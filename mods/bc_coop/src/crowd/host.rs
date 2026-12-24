@@ -308,7 +308,7 @@ impl Crowd {
         let my_car = world::vehicle_of(m, me);
         // The story's own copy of the guest's character, while the guest
         // steers it (see `companion.rs`): the guest is that ped.
-        let skip: Vec<Guid> = [Some(me), f.stand_in, f.their_car, my_car, f.companion]
+        let skip: Vec<Guid> = [Some(me), f.stand_in, f.their_car, my_car, f.companion, f.parked_car]
             .into_iter()
             .flatten()
             .collect();

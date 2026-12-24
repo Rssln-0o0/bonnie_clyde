@@ -6,7 +6,7 @@ use larp_mod_api::store::Store;
 use larp_mod_api::{Mod, vk};
 
 use crate::debug::{Level, dlog};
-use crate::{companion, follow, phone, team, vicehook};
+use crate::{companion, follow, team, vicehook};
 
 /// A key by name (`F1`..`F12`, `Home`, `End`, `Insert`, `Delete`,
 /// `PageUp`, `PageDown`, `Pause`, or a letter or digit), and back.
@@ -99,11 +99,6 @@ pub(crate) struct Settings {
     /// The car and police car models the field test spawns (0: none saved).
     pub(crate) test_car: u64,
     pub(crate) test_police: u64,
-    /// The co-op menu as an app on the game's phone (needs VISE).
-    pub(crate) phone_app: bool,
-    /// Where the phone's screen is, in thousandths of the window (x, y, w,
-    /// h), when set by hand; None: VISE's, made right for the screen's shape.
-    pub(crate) phone_screen: Option<[u16; 4]>,
     /// The IDA-only PERSCHAR lookup of the story's companion (companion.rs).
     pub(crate) companion_perschar: companion::Perschar,
     /// On VODKA, ending the guest's own mission scripts (follow.rs).
@@ -118,8 +113,6 @@ pub(crate) enum Set {
     BleedOut(u32),
     Spectate(bool),
     CatchUp(bool),
-    PhoneApp(bool),
-    PhoneScreen(Option<[u16; 4]>),
     Key(KeyFor, u32),
     CompanionPerschar(companion::Perschar),
     FollowStrictVodka(follow::Vodka),
@@ -173,14 +166,11 @@ pub(crate) fn parse_set(name: &str, value: &str) -> Result<Set, String> {
         "bleed_out" => Set::BleedOut(value.parse::<u32>().ok().filter(|s| (10..=600).contains(s)).ok_or("bleed_out is 10 to 600 seconds")?),
         "spectate" => Set::Spectate(on(value)?),
         "catch_up" => Set::CatchUp(on(value)?),
-        "phone_app" => Set::PhoneApp(on(value)?),
-        "phone_screen" if value.eq_ignore_ascii_case("auto") => Set::PhoneScreen(None),
-        "phone_screen" => Set::PhoneScreen(Some(phone::parse_rect(value).ok_or("phone_screen is auto, or x,y,w,h as fractions of the window (0.705,0.445,0.130,0.485)")?)),
         "companion_perschar" => Set::CompanionPerschar(companion::Perschar::parse(value).ok_or("companion_perschar is off, log or use")?),
         "follow_strict_vodka" => Set::FollowStrictVodka(follow::Vodka::parse(value).ok_or("follow_strict_vodka is off, log, exit or terminate")?),
         n => match KeyFor::ALL.iter().find(|k| k.name() == n) {
             Some(k) => Set::Key(*k, key(value)?),
-            None => return Err("set port|down_health|bleed_out|spectate|catch_up|phone_app|phone_screen|companion_perschar|follow_strict_vodka|menu_key|mark_key|interact_key|ping_key <value>".into()),
+            None => return Err("set port|down_health|bleed_out|spectate|catch_up|companion_perschar|follow_strict_vodka|menu_key|mark_key|interact_key|ping_key <value>".into()),
         },
     })
 }
@@ -217,17 +207,6 @@ impl Settings {
             Set::CatchUp(on) => {
                 self.catch_up = on;
                 format!("offer to jump to the host after cutscenes: {}", on_off(on))
-            }
-            Set::PhoneApp(on) => {
-                self.phone_app = on;
-                format!("VISE phone app: {} for this launch (restart to release hooks)", on_off(on))
-            }
-            Set::PhoneScreen(r) => {
-                self.phone_screen = r;
-                match r {
-                    Some(r) => format!("the Co-op app is drawn at {}", phone::rect_text(r)),
-                    None => "the Co-op app is drawn where VISE says the phone's screen is".into(),
-                }
             }
             Set::CompanionPerschar(p) => {
                 self.companion_perschar = p;
@@ -326,10 +305,6 @@ impl Settings {
             catch_up: s.get_parsed("catch_up").unwrap_or(true),
             test_car: s.get("test_car").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
             test_police: s.get("test_police").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
-            // 0.1.0 saved "true" by default. Watchers last until reload,
-            // so require a deliberate opt-in on each launch.
-            phone_app: false,
-            phone_screen: s.get("phone_screen").and_then(phone::parse_rect),
             companion_perschar: s.get("companion_perschar").and_then(companion::Perschar::parse).unwrap_or_default(),
             follow_strict_vodka: s.get("follow_strict_vodka").and_then(follow::Vodka::parse).unwrap_or_default(),
         }
@@ -373,11 +348,6 @@ impl Settings {
         s.set("catch_up", self.catch_up);
         s.set("test_car", format!("{:016x}", self.test_car));
         s.set("test_police", format!("{:016x}", self.test_police));
-        s.remove("phone_app");
-        match self.phone_screen {
-            Some(r) => s.set("phone_screen", phone::rect_text(r)),
-            None => s.remove("phone_screen"),
-        }
         s.set("companion_perschar", self.companion_perschar.word());
         s.set("follow_strict_vodka", self.follow_strict_vodka.word());
         if let Err(e) = s.save() {
@@ -388,7 +358,7 @@ impl Settings {
     /// For the log. The session code itself is left out.
     pub(crate) fn describe(&self) -> String {
         format!(
-            "name {:?}, role {}, session code {}, port {}, last join {:?}, follow host world {}, host rain and wind {}, log level {}, menu key {}, mark key {}, interact key {}, ping key {}, hud {}, down at {} health, bleed out {} s, spectate {}, catch up {}, phone app {}, phone screen {}, companion_perschar {}, follow_strict_vodka {}; rules when hosting: {}",
+            "name {:?}, role {}, session code {}, port {}, last join {:?}, follow host world {}, host rain and wind {}, log level {}, menu key {}, mark key {}, interact key {}, ping key {}, hud {}, down at {} health, bleed out {} s, spectate {}, catch up {}, companion_perschar {}, follow_strict_vodka {}; rules when hosting: {}",
             self.name,
             role_word(self.role),
             if self.code.is_empty() { "none" } else { "set" },
@@ -406,8 +376,6 @@ impl Settings {
             self.bleed_out_secs,
             on_off(self.spectate),
             on_off(self.catch_up),
-            on_off(self.phone_app),
-            self.phone_screen.map_or_else(|| "auto".into(), phone::rect_text),
             self.companion_perschar.word(),
             self.follow_strict_vodka.word(),
             describe_rules(self.rules())

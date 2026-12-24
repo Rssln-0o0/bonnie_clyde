@@ -1112,7 +1112,7 @@ impl Bot {
                     self.log.say("net", &format!("{name} left: {reason}"))
                 }
                 Event::Impact { ent, amount, weapon } => self.impact(ent, amount, weapon),
-                Event::Refresh | Event::Roster { .. } => {}
+                Event::Style { .. } | Event::Refresh | Event::Roster { .. } => {}
                 Event::Site(change) => self.log.debug("site", &format!("{change:?}")),
                 Event::Collected { prop } => self.collected(prop),
                 Event::Boom(b) => self.log.say("crowd", &format!("the game's host sent an explosion (type {}) at ({:.1}, {:.1}, {:.1})", b.kind, b.pos[0], b.pos[1], b.pos[2])),
@@ -2331,7 +2331,7 @@ impl Bot {
                         // Its velocity along the circle, as a real car's state has.
                         let (fx, fy) = forward(self.heading);
                         // Engine running, driver's door shut, a light dent.
-                        vehicle = Some(Vehicle { model, seat: -1, pos: self.pos, rot: [0.0, 0.0, self.heading], vel: [fx * speed, fy * speed, 0.0], doors: 0, engine: true, body: Some(0.9), siren: false });
+                        vehicle = Some(Vehicle { instance: 1, entering: false, plate: None, model, seat: -1, pos: self.pos, rot: [0.0, 0.0, self.heading], vel: [fx * speed, fy * speed, 0.0], doors: 0, engine: true, body: Some(0.9), siren: false });
                     }
                     None => {
                         if !self.told_no_car {
@@ -2356,7 +2356,7 @@ impl Bot {
                     self.pos = v.pos;
                 }
             }
-            Mode::Ride => match a.vehicle.as_ref().filter(|v| v.seat == -1) {
+            Mode::Ride => match a.vehicle.as_ref().filter(|v| !v.entering && v.seat == -1) {
                 // Beside the player, in their car.
                 Some(v) => {
                     self.pos = v.pos;
@@ -2445,6 +2445,7 @@ impl Bot {
             heading: self.heading,
             model: self.model,
             vehicle,
+            parked: None,
             scene: self.scene,
             dead: self.dead,
             flags: f,

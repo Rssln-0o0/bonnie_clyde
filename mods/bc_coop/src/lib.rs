@@ -14,9 +14,9 @@
 //! F8 (or `mod coop mark <note>`) marks a moment in both players' logs, and
 //! `mod coop dump` writes everything the mod knows into it.
 
+mod appearance;
 mod asked;
 mod autotest;
-mod phoneprobe;
 mod commands;
 mod companion;
 mod crowd;
@@ -26,6 +26,7 @@ mod feature;
 mod fieldtest;
 mod follow;
 mod hud;
+mod input;
 mod partner;
 mod logshare;
 mod menu;
@@ -33,12 +34,7 @@ mod mission_sync;
 mod missions;
 mod moves;
 mod objects;
-mod glass;
-mod uibind;
-mod evtrace;
-mod phone;
 mod probe;
-mod raster;
 mod report;
 mod roam;
 mod monitor;
@@ -74,7 +70,7 @@ use partner::Partner;
 use sync::WorldSync;
 
 use commands::{Action, parse_command, run};
-use menu::{Edit, Field, Typing, build_menu, done_is_private, edit, show_typing, status_short};
+use menu::{Edit, Field, Typing, build_menu, done_is_private, edit, show_typing};
 use report::{Perf, Seen, describe_me, drain_trace, dump, header, mark, note_changes, snapshot, stats_line};
 use settings::{Settings, describe_rules, key_name};
 
@@ -176,8 +172,6 @@ struct Coop {
     press_interact: bool,
     /// Last look for a police car to save for the field test.
     police_look: Option<Instant>,
-    /// The menu as an app on the game's phone (with VISE).
-    phone: phone::Phone,
     /// The unattended test (`tools/test.ps1 -Auto`), its events this frame,
     /// and what it asked for.
     auto: autotest::AutoTest,
@@ -233,7 +227,6 @@ fn new_coop(settings: Settings) -> Coop {
         field: fieldtest::FieldTest::default(),
         press_interact: false,
         police_look: None,
-        phone: phone::Phone::default(),
         auto: autotest::AutoTest::default(),
         auto_events: Vec::new(),
         auto_wants: Vec::new(),
@@ -248,7 +241,6 @@ fn main(m: Mod) {
     c.kept = feature::load_kept(&m, &mut c.features);
     header(&m, &c);
     c.auto = autotest::AutoTest::load(&m);
-    c.phone.set_auto(phoneprobe::PhoneProbe::load(&m));
     dlog!(Info, "mod", "experimental switches (off unless kept on): {:?}", c.kept);
     let menu_key = c.settings.menu_key;
     *coop() = Some(c);
@@ -284,7 +276,6 @@ fn main(m: Mod) {
     m.on_unload(move || {
         dlog!(Info, "mod", "unloading (the game is closing, or a new build was copied in)");
         if let Some(mut c) = coop().take() {
-            c.phone.unload(&u);
             end_session(&u, &mut c, "the mod unloaded");
         }
         debug::close("the mod unloaded");
@@ -367,20 +358,18 @@ fn end_session(m: &Mod, c: &mut Coop, why: &str) {
 
 fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
     let mut actions = Vec::new();
-    let phone_choices;
     {
         let mut guard = coop();
         let Some(c) = guard.as_mut() else { return };
         let input_owned = menu.is_open() || typing.is_some() || m.key_pressed(c.settings.menu_key)
             || (m.pad_down(larp_mod_api::pad::RIGHT_SHOULDER) && m.pad_pressed(larp_mod_api::pad::LEFT));
         let mark_pressed = !input_owned && m.key_pressed(c.settings.mark_key);
-        let active = c.session.is_some() || c.auto.active() || c.selftest.is_some() || c.phone.probing();
-        let phone_tick = c.phone.needs_tick(c.settings.phone_app);
+        let active = c.session.is_some() || c.auto.active() || c.selftest.is_some();
         if !active {
             // Only jobs explicitly requested or left over from disconnect can
             // call game natives in the background. Never scan story scripts here.
             offline_jobs(m, &mut c.features);
-            if !input_owned && !mark_pressed && !phone_tick {
+            if !input_owned && !mark_pressed {
                 return;
             }
             if input_owned && c.last_role_check.is_none_or(|t| t.elapsed() >= ROLE_EVERY) {
@@ -464,33 +453,16 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         if input_owned || menu.is_open() || c.auto.active() {
             feature::save_kept(m, &c.features, &mut c.kept);
         }
-        if phone_tick {
-            let status = status_short(c);
-            let free = c.me_state.as_ref().is_some_and(|s| s.activity == coop_net::activity::FREE && !s.scene && !s.dead);
-            c.phone.tick(m, menu, c.settings.phone_app, c.settings.phone_screen, &status, free);
-        }
         // Navigation reads raw keys and controller state first. Consume the
         // closing press as well, then let the game resume on its next tick.
         if input_owned || menu.is_open() || typing.is_some() {
-            phone::block_gameplay(m);
+            input::block_gameplay(m);
         }
-        phone_choices = c.phone.take_choices();
-        // Include menu, input capture and phone work in the measured tick.
         if let Some(started) = started {
             c.perf.work(started.elapsed().as_secs_f32() * 1000.0);
         }
     }
     // run() locks Coop itself. Dispatch only after releasing the tick guard.
-    for choice in phone_choices {
-        let result = match choice {
-            phone::CoopChoice::Host => run(m, Action::Host { port: None, code: None }),
-            phone::CoopChoice::Players | phone::CoopChoice::Invite => run(m, Action::Status),
-            phone::CoopChoice::Join => Err("Joining from the phone needs your partner's address, which the phone can't type yet: join from the Co-op menu".into()),
-        };
-        let text = result.unwrap_or_else(|e| e);
-        dlog!(Info, "phone", "Co-op menu {choice:?} -> {}", text.lines().next().unwrap_or(""));
-        m.notify(text.lines().next().unwrap_or(""), 8_000);
-    }
     for action in actions {
         // Typed commands, addresses and session codes can contain private data.
         // A typed command's whole answer also goes to a notice: the menu's
@@ -559,9 +531,8 @@ fn auto_frame(m: &Mod, c: &mut Coop) {
 /// holds the lock (taking it again here would hang the game).
 fn check_natives(m: &Mod, c: &Coop) {
     let mut all: Vec<(&str, u64)> = world::NATIVES.to_vec();
+    all.extend_from_slice(input::NATIVES);
     all.extend_from_slice(sync::NATIVES);
-    all.extend_from_slice(phone::NATIVES);
-    all.extend_from_slice(glass::NATIVES);
     all.extend_from_slice(moves::NATIVES);
     for f in c.features.all_ref() {
         all.extend_from_slice(f.natives());
@@ -779,7 +750,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 dlog!(Info, "dump", "at mark #{id} by {name}:\n{d}");
                 debug::flush();
             }
-            e @ Event::Test(_) => for_features.push(e),
+            e @ (Event::Test(_) | Event::Style { .. }) => for_features.push(e),
             e @ (Event::Asked { .. }
             | Event::Answered { .. }
             | Event::Signal(_)
@@ -940,8 +911,9 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.world.guest_tick(m, partner.and_then(|p| p.world.as_ref()), local_scene, c.settings.air_sync);
     }
 
+    let ping_ms = partner.and_then(|_| session.stats().rtt_avg_ms);
     if let Some(p) = partner {
-        c.partner.set_round_trip(session.stats().rtt_avg_ms);
+        c.partner.set_round_trip(ping_ms);
         c.partner.stand_aside = c.features.companion.taken_ped().is_some();
         // Movement can reuse the last network sample. Gunfire is a one-shot event.
         let mut state = p.state.clone();
@@ -1062,6 +1034,11 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             local_scene,
             stand_in: c.partner.ped(),
             their_car: c.partner.car(),
+            copy_instance: c.partner.copy_instance(),
+            parked_car: if c.roam.allows(roam::CARS) { c.latch.parked_car(c.me_state.as_ref()) } else { None },
+            styles: c.roam.enabled && c.roam.allows(roam::APPEARANCE) && c.roam.allows(roam::PLAYER),
+            cars: c.roam.allows(roam::CARS),
+            sampled_car: c.latch.sampled_car(),
             companion,
             downed: c.team.downed(),
             rules,
@@ -1122,7 +1099,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     }
     // The self-test's and the field test's panels have the corner while they show.
     if c.selftest.is_none() && !c.field.showing() {
-        let info = partner.map(|_| hud::Info { fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: &partner_name, them, me: c.me_state.as_ref(), stand_in: c.partner.ped(), prompt });
+        let info = partner.map(|_| hud::Info { ping_ms, fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: &partner_name, them, me: c.me_state.as_ref(), stand_in: c.partner.ped(), prompt });
         c.hud.step(m, c.settings.hud, info);
     }
 

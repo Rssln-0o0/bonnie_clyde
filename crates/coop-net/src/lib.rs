@@ -26,7 +26,8 @@ pub const MAX_TEST_TEXT: usize = 120;
 /// Bumped whenever a message changes shape. Host and guest must match.
 /// 5: the host-authoritative world (entities, scripts, the save).
 /// 6: logs sent to the partner (`LogPart`)
-pub const PROTOCOL: u32 = 9;
+/// 10: appearance snapshots and active vehicle identity.
+pub const PROTOCOL: u32 = 10;
 /// The UDP port a host listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30140;
 /// The largest packet sent or read. Well under a typical path MTU.
@@ -267,6 +268,14 @@ pub fn clean_mission_reason(raw: &str) -> String {
 /// The car (or boat, or aircraft) a player is in.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Vehicle {
+    /// Sender-local identity. Never a game handle.
+    #[serde(default, rename = "i")]
+    pub instance: u32,
+    /// Door approach only. No authority over the vehicle until seated.
+    #[serde(default, rename = "in", skip_serializing_if = "std::ops::Not::not")]
+    pub entering: bool,
+    #[serde(default, rename = "p", skip_serializing_if = "Option::is_none")]
+    pub plate: Option<String>,
     /// 64-bit model hash.
     pub model: u64,
     /// -1 is the driver's seat.
@@ -325,6 +334,9 @@ pub struct PlayerState {
     pub model: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vehicle: Option<Vehicle>,
+    /// Keep an existing stationary driver replica for a short stop.
+    #[serde(default, rename = "park", skip_serializing_if = "Option::is_none")]
+    pub parked: Option<u32>,
     /// Watching a cutscene (or the screen is faded out): not to be drawn.
     #[serde(default)]
     pub scene: bool,
@@ -383,8 +395,12 @@ impl PlayerState {
         ok(&self.pos, 100_000.0)
             && ok(&self.vel, 1_000.0)
             && self.heading.is_finite()
+            && self.parked.is_none_or(|id| id != 0 && self.vehicle.is_none())
             && self.vehicle.as_ref().is_none_or(|v| {
-                ok(&v.pos, 100_000.0) && ok(&v.vel, 1_000.0) && ok(&v.rot, 100_000.0) && v.body.is_none_or(|b| b.is_finite() && (-0.5..=1.5).contains(&b))
+                (!v.entering || ((-1..=14).contains(&v.seat) && !v.engine && !v.siren
+                    && v.body.is_none() && v.doors == 0 && v.instance != 0))
+                    && v.plate.as_deref().is_none_or(valid_plate) && (-1..=31).contains(&v.seat)
+                    && ok(&v.pos, 100_000.0) && ok(&v.vel, 1_000.0) && ok(&v.rot, 100_000.0) && v.body.is_none_or(|b| b.is_finite() && (-0.5..=1.5).contains(&b))
             })
             && self.aim.as_ref().is_none_or(|a| ok(a, 100_000.0))
             && self.waypoint.as_ref().is_none_or(|w| ok(w, 100_000.0))
@@ -985,6 +1001,24 @@ impl Site {
     }
 }
 
+pub fn valid_plate(s: &str) -> bool {
+    (1..=8).contains(&s.len()) && !s.trim().is_empty()
+        && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+}
+
+/// Body-specific 12-byte clothing keys or little-endian catalogue part IDs.
+/// Both lists fit in one datagram, including base64 and the JSON envelope.
+pub fn valid_style(model: u64, vehicle: Option<u32>, bytes: &[u8]) -> bool {
+    if model == 0 || vehicle == Some(0) || bytes.is_empty() || bytes.len() > 768 {
+        return false;
+    }
+    let width = if vehicle.is_some() { 4 } else { 12 };
+    bytes.len().is_multiple_of(width) && bytes.chunks_exact(width).enumerate().all(|(i, key)| {
+        key[..4] != [0; 4] && (width == 4 || key[11] == 0xff)
+            && !bytes[..i * width].chunks_exact(width).any(|prior| prior[..4] == key[..4])
+    })
+}
+
 /// Everything sent over the link.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -1112,6 +1146,7 @@ pub enum Msg {
     /// The host decides whether it is collected.
     Collect { id: u32, prop: u16 },
     Site { id: u32, change: Site },
+    Style { id: u32, model: u64, vehicle: Option<u32>, data: String },
     Roster { id: u32, round: u32, ids: Vec<u16> },
     Refresh { id: u32 },
     /// Guest to host: an explosion went off in the guest's game that the
@@ -1198,7 +1233,8 @@ mod tests {
             vel: [0.5, 0.0, 0.0],
             heading: 90.0,
             model: 0xfbf1_dae4_1545_b75d,
-            vehicle: Some(Vehicle { model: 0x3d45_e1e6_9ec0_9232, seat: -1, doors: 0b101, engine: true, body: Some(0.75), siren: true, ..Default::default() }),
+            parked: None,
+            vehicle: Some(Vehicle { instance: u32::MAX, plate: Some("ABC  123".into()), model: 0x3d45_e1e6_9ec0_9232, seat: -1, doors: 0b101, engine: true, body: Some(0.75), siren: true, ..Default::default() }),
             scene: false,
             dead: false,
             flags: flags::RUNNING | flags::AIMING,
@@ -1676,7 +1712,27 @@ mod tests {
     }
 
     #[test]
+    fn approach_carries_a_seat_but_never_driver_controls() {
+        let mut state = PlayerState {
+            vehicle: Some(Vehicle { model: 5, instance: 1, seat: -1, entering: true, ..Default::default() }),
+            ..Default::default()
+        };
+        assert!(state.is_sane());
+        let msg = Msg::State { seq: 9, role: Some(Role::Jason), state: state.clone() };
+        assert_eq!(decode(&encode(&msg)), Some(msg));
+        state.vehicle.as_mut().unwrap().engine = true;
+        assert!(!state.is_sane());
+        state.vehicle.as_mut().unwrap().engine = false;
+        state.vehicle.as_mut().unwrap().seat = 15;
+        assert!(!state.is_sane());
+    }
+
+    #[test]
     fn insane_states_are_caught() {
+        for text in ["", "   ", "ABCD12345", "A\\B", "A\0B", "É"] {
+            assert!(!valid_plate(text));
+        }
+        assert!(valid_plate("ABC  123"));
         assert!(PlayerState::default().is_sane());
         assert!(
             !PlayerState {
