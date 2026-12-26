@@ -1,6 +1,6 @@
 # P1 shared free roam
 
-Source changes for the next integrated build. No gameplay results yet.
+Use matching protocol 10 builds for shared free roam.
 
 ## Starting a session
 

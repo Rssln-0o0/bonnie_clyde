@@ -48,13 +48,13 @@ GTA VI missions that feature both leads spawn the *other* protagonist as an AI p
 | Tier | Result | Effort | Confidence |
 |---|---|---|---|
 | **0: today** | Both in story mode on one server, one per protagonist save, free-roaming together. Missions stay separate. | None | Works now |
-| **1: paired story session** | Server resource pairs two players into a private zone with roles Jason/Lucia. Re-enable host clock/weather and NPC/traffic sharing for the pair. Keep each player's protagonist model, or force it with `SET_PLAYER_MODEL` (untested). Cutscenes isolate only the guest. | Weeks | High: mostly reuses existing systems behind new gates |
+| **1: paired story session** | Server resource pairs two players into a private zone with roles Jason/Lucia. Re-enable host clock/weather and NPC/traffic sharing for the pair. Keep each player's protagonist model, or force it with `SET_PLAYER_MODEL`. Cutscenes isolate only the guest. | Weeks | High: mostly reuses existing systems behind new gates |
 | **2: shared missions** | Guest possesses the host's AI companion. Guest blocks mission scripts. Host replicates mission entities, blips, objectives, and pass/fail. | Months, mostly reverse engineering | Medium-low. Depends on (a) finding and steering the companion ped reliably, (b) which script hashes count as missions, (c) shared-entity limits (16 objects per player, 96 NPCs) |
 | **3: polish** | Synchronized cutscenes, the story's own character-switch sections, both players' progress saved, voice/dialogue lines, solo-only segments | Open-ended | Low. Some missions may need a "spectate" fallback |
 
 ## 5. Main risks and blockers
 
-1. **Untested natives.** The PERSCHAR and `SET_PLAYER_MODEL` paths are IDA-only. The repo records that wrong arguments crash the title, and that Larp turns off a native for the rest of the run after it faults (`modeswitch.rs` notes on `DOES_BLIP_EXIST`).
+1. **Native call risks.** The PERSCHAR and `SET_PLAYER_MODEL` paths are IDA-only. The repo records that wrong arguments crash the title, and that Larp turns off a native for the rest of the run after it faults (`modeswitch.rs` notes on `DOES_BLIP_EXIST`).
 2. **Story-forced character switches.** When the story hands control from Jason to Lucia, the host's local player becomes Lucia. The roles then have to swap, or the guest has to take over the "player" ped. This needs a handoff protocol.
 3. **Mission-script identification.** `on_script_start` gives only a 32-bit name hash, so someone has to build a list of mission versus ambient script hashes.
 4. **Solo-designed missions.** Stealth sections, set-piece vehicles and scripted camera sequences assume one controller.

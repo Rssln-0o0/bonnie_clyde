@@ -1,6 +1,6 @@
 # P3 UI and link recovery
 
-Source review only. No integrated build or game session has verified this pass.
+The standalone menu and link recovery are included in 0.2.0.
 
 ## Entry points
 

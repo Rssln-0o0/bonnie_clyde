@@ -1,6 +1,6 @@
-# Free-roam weapons on protocol 9
+# Free-roam weapons on protocol 10
 
-This source revision supersedes the early P0 package. That archive lacks the changes below. Keep both players on the same revision for the eventual integrated test.
+Use the same 0.2.0 archive on both PCs.
 
 ## Controls
 
@@ -16,7 +16,7 @@ In the console, prefix each command with `mod coop`. The override follows the we
 
 ## What to expect
 
-The game exposes a weapon-type query. It cannot distinguish two inventory items of the same type. We have no confirmed native for reading or rendering individual attachments. The model query and reload request still need live validation. A replica without an inventory stays unarmed because equipping it can crash VODKA.
+The game exposes a weapon-type query. It cannot distinguish two inventory items of the same type. We have no confirmed native for reading or rendering individual attachments. The displayed weapon model and reload timing can differ. A replica without an inventory stays unarmed because equipping it can crash VODKA.
 
 The mod sends a shot count and one aim point per update. The receiver limits playback to six audible shots per update. Packet loss can drop shots. The receiver skips replays while reloading or waiting for the right weapon. The normal on-foot replay uses zero damage. Quiet events do not decide NPC awareness, police dispatch or hit outcomes. This change does not implement vehicle shooting, ammo sharing or authoritative damage.
 

@@ -20,17 +20,17 @@ One player hosts. The other joins by address. Take Jason and Lucia out for a dri
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
 > [!WARNING]
-> **0.2.0 is experimental and uses protocol 10.** Two-player gameplay validation is still pending. Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+> **0.2.0 is experimental and uses protocol 10.** Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
 
-## Development menu
+## Standalone menu
 
-The working tree uses the standalone menu. Open it with **F1** on VODKA, **F7** on Larp, or **right shoulder + D-pad left**. The ViceHook overlay uses a custom sunset banner, rounded selection rows and controller hints. Larp uses its built-in panel renderer. No in-game app or UI watchers are needed.
+Open it with **F1** on VODKA, **F7** on Larp, or **right shoulder + D-pad left**. The ViceHook overlay uses a custom sunset banner, rounded selection rows and controller hints. Larp uses its built-in panel renderer. No in-game app or UI watchers are needed.
 
-## Appearance and personal cars in development
+## Appearance and personal cars
 
-The working tree uses **protocol 10**. Both players need matching development builds. Published 0.1.1 clients use protocol 9 and cannot join.
+Both players need the same **0.2.0** archive. Protocol 9 clients, including 0.1.1, cannot join.
 
-For outfit and customization testing use ViceHook 0.31.0 on both PCs. In Free Roam, both players must enable **Advanced → Experimental features → Sync outfits & vehicle parts**. This saved option starts off. Keep **Partner replica** enabled, plus **Partner vehicles** for vehicle parts. The mod tries to mirror Jason and Lucia’s wearable items and the driver’s compatible paint, wheels and other installed parts. Hair depends on what the game reports. Tattoos and exact appearance matching remain unverified.
+For outfit and vehicle customization sync, use ViceHook 0.31.0 on both PCs. In Free Roam, both players must enable **Advanced → Experimental features → Sync outfits & vehicle parts**. This saved option starts off. Keep **Partner replica** enabled, plus **Partner vehicles** for vehicle parts. The mod tries to mirror Jason and Lucia’s wearable items and the driver’s compatible paint, wheels and other installed parts. Hair depends on what the game reports. Tattoos and some clothing details may differ between players.
 
 Vehicle identity, early plate copying and short parking retention are part of the vehicle sync path. Drive your personal car to share it. A stopped car already visible to your partner can stay nearby for up to 90 seconds, within 80 metres of the driver. This does not synchronize garage lists, ownership, purchases or the position of an unattended car. See the [two-player test checklist](docs/appearance-vehicles.md) before testing on a save you care about.
 
@@ -38,7 +38,7 @@ Vehicle identity, early plate copying and short parking retention are part of th
 
 With no session and the menu closed, the mod listens for shortcuts and skips normal game-state sampling. Explicit tests and post-session cleanup can still run. A newly attached controller may take up to half a second to register.
 
-See the [0.2.0 test notes](RELEASE.md) for changes and limitations. Please compare the same route with the plugin disabled and enabled before hosting. In-game frame rates still need validation.
+See the [0.2.0 release notes](RELEASE.md) for changes and limitations. Please compare the same route with the plugin disabled and enabled before hosting.
 
 ## What to try
 
@@ -53,7 +53,7 @@ See the [0.2.0 test notes](RELEASE.md) for changes and limitations. Please compa
 
 ## Installation
 
-Use the **same archive on both PCs**, including the build identifier. Check [Releases](https://github.com/Rssln-0o0/bonnie_clyde/releases) for an experimental ZIP. If none is listed, there is no public binary yet. The automatically generated source archives do not contain the mod.
+Use the **same archive on both PCs**, including the build identifier. Download [bonnie-clyde-v0.2.0.zip](https://github.com/Rssln-0o0/bonnie_clyde/releases/download/v0.2.0/bonnie-clyde-v0.2.0.zip). The automatically generated source archives do not contain the mod.
 
 1. Close the game. Back up your save and any existing `bc_coop` installation, including its settings.
 2. Install the mod for your runner using the table below. Use only one location.
@@ -79,7 +79,7 @@ To uninstall, close the game and remove the installed mod and any matching optio
 
 The shared street stays active until you move beyond 320 m. Map tracking works farther away. On ViceHook the overhead tag shows name, distance and smoothed round-trip ping above the health bar when your partner is visible within 120 m. A missing sample shows as **-- ms**. Larp uses a panel fallback.
 
-In development builds the partner can use the game’s car door and seat animation when entering a nearby, slow vehicle. A confirmed seat can still snap into place when joining late, moving away quickly or recovering from a failed animation. Use matching builds on both PCs.
+Your partner can use the game’s car door and seat animation when entering a nearby, slow vehicle. A confirmed seat can still snap into place when joining late, moving away quickly or recovering from a failed animation. Use matching builds on both PCs.
 
 > [!IMPORTANT]
 > The story guard covers known mission scripts only. On VODKA, detection can end the co-op session after a mission starts. Avoid story triggers. Never rely on the guard to protect a save.
@@ -120,6 +120,10 @@ Check **Combined** or use `mod coop loot status` to check totals or **Cancel pay
 Mark the moment on both PCs. Choose **Diagnostics → Recovery and feedback → Export anonymous report** to write `bc_coop_diagnostics.txt` beside the logs. The file contains sync status and counters without names, addresses, balances or coordinates. Each export replaces the previous report. **Save session snapshot** writes more detail to the private log. [Open a playtest report](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with the build identifiers, runner, host and guest roles, location, actions and what each player saw. Include the state age and position error if possible.
 
 ViceHook logs are normally under `VODKA\mods\bc_coop\logs\`. With VISE check `VODKA\bc_coop\logs\`. **Redact IP addresses, session codes, usernames and private paths.** Share only relevant excerpts. Keep saves and crash dumps private.
+
+## Next release · 0.3.0
+
+Connection reliability comes first. We plan to improve joining, reconnecting and network diagnostics, fix a few sync issues during recovery and simplify the Connect menu. Broader gameplay synchronization follows once connections are reliable. See the [0.3.0 roadmap](ROADMAP.md).
 
 ## Development
 

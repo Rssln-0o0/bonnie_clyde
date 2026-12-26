@@ -127,7 +127,7 @@ In the game, press **F7** for the menu (**F1** on VODKA), or use the F9 console 
 | Revive instead of dying | on | At 1 health, or when a hit would kill you, you go down instead of dying: on your knees, unable to move, for up to 45 s. If you're driving, the engine cuts out, the car brakes to a stop and you get out. As a passenger you stay in your seat. Your partner walks up to you and presses **H** to get you back up. The only ways to die are bleeding out, or having nobody left to help (your partner is down, dead or gone). Then the game's normal death goes ahead. |
 | Shared wanted level | on | When your partner has more stars than you, the police are told about you too. When they lose the police, the stars you got from them go as well. Stars from your own crimes stay. |
 | Friendly fire | off | Shooting or hitting your partner's stand-in hurts them in their game. |
-| Share money (untested) | off | Whatever you earn, $100 or more at a time, is split: half stays with you and half goes to your partner. |
+| Share money (experimental) | off | Whatever you earn, $100 or more at a time, is split: half stays with you and half goes to your partner. |
 
 **H** is the interact key: revive your partner, get into the copy of their car beside them, or accept what your partner asks. Change it in the menu under **Settings**. To get out, use the game's own key.
 
