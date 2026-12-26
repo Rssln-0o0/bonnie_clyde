@@ -1,6 +1,6 @@
 # P2 robbery and raid synchronization
 
-This is source for the integrated build. Gameplay behavior is unverified. Use separate test saves and a trusted partner. The game can autosave world changes and credits. Session data is cleared on disconnect. The mod does not undo game damage or money.
+Use separate test saves and a trusted partner. The game can autosave world changes and credits. Session data is cleared on disconnect. The mod does not undo game damage or money.
 
 ## Shared containers
 
