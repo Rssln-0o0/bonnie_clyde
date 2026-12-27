@@ -10,7 +10,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "bc_coop"
-version = "0.2.0"
+version = "0.2.5"
 dependencies = [
  "coop-net",
  "larp-mod-api",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "bc_coop_bot"
-version = "0.2.0"
+version = "0.2.5"
 dependencies = [
  "coop-net",
  "serde_json",
@@ -62,7 +62,7 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "coop-net"
-version = "0.2.0"
+version = "0.2.5"
 dependencies = [
  "blake3",
  "getrandom",

@@ -1,12 +1,12 @@
 ---
 name: Playtest report
-about: Report an issue with a two-player experimental build
+about: Report an issue with a two-player session
 title: "[Playtest] "
 ---
 
 **Build and setup**
 
-- Release tag and exact build strings on both PCs
+- Version and exact build strings on both PCs (the latest tag can change)
 - Runner, game version, input devices and connection type
 - Which player hosted, chosen roles and Free Roam settings
 
@@ -19,7 +19,7 @@ title: "[Playtest] "
 
 **Diagnostics**
 
-- Session duration, state age, position error and warning count
+- Time to connect, route, session duration, state age, position error and warning count
 - Bug mark time and whether reconnecting helped
 - For loot, list both balances before and after, plus the actual fence payment
 

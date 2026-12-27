@@ -1,8 +1,8 @@
-# Optional internet assistance
+# Optional internet assistance for v0.2.5
 
 Ordinary Host, Join and NAT punch still work without external services. Assisted pairing requires compatible builds on both PCs. Gameplay stays on protocol 10. The assisted transport adds its own envelope, so an ordinary Join cannot connect to an assisted host.
 
-For a first game on Wi-Fi, Ethernet or Radmin VPN, use [the regular connection guide](guide.md) instead. These optional settings are for builds with **Connect → Advanced**.
+For a first game on Wi-Fi, Ethernet or Radmin VPN, use [the regular connection guide](guide.md) instead. In v0.2.5, open **Connect → Advanced** for these settings.
 
 ## Manual NAT punch
 

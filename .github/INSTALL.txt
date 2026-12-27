@@ -1,4 +1,4 @@
-BONNIE & CLYDE   /   EXPERIMENTAL TWO-PLAYER FREE ROAM
+BONNIE & CLYDE   /   v0.2.5   /   TWO-PLAYER FREE ROAM
 
 Back up both saves. Use a trusted partner and the exact same archive.
 This build can crash or change persistent game state.

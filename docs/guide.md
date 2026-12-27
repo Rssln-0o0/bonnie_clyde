@@ -1,4 +1,4 @@
-# Play Bonnie & Clyde with a friend
+# Play Bonnie & Clyde v0.2.5 with a friend
 
 **One person hosts. The other joins.** If you play in different homes and neither of you has set up your router for the game, try Radmin VPN together first. If you already share a home network, skip the VPN.
 
@@ -40,7 +40,7 @@ The released v0.2.0 ZIP has earlier labels. You can still follow the same steps.
 - **Host** chooses **Host a session**. On the same home network, look for **LAN address** while waiting. For Radmin, read the host's address directly from the Radmin VPN window.
 - **Friend** chooses **Join by address...** and enters the host's address. Use **Rejoin** only if it hasn't changed.
 - **Direct connection (NAT punch)** is a separate method where both players need to enter addresses. Skip it for home networks and Radmin.
-- **Address to share**, the new connection hints and coordinator options are for newer builds. Both players should use the same build.
+- **Address to share**, the new connection hints and coordinator options are available in v0.2.5. Both players should use the same build.
 
 ## Connection troubleshooting
 
@@ -56,17 +56,17 @@ Start with the symptom that matches your screen. Try one change at a time.
 | Wrong session code | The host answered. Check spelling and capitalization on both PCs. | Disconnect, clear the old code completely on both PCs, set the same new code, then host again. |
 | Different protocol or build | Compare the ZIP filenames, including any build suffix. | Close both games and reinstall from the same archive. Check that there is only one copy of the plugin on each PC. |
 | Session full | Only two players can connect. Ask the previous guest to leave. | Have the host disconnect and start a fresh session. |
-| Port busy or denied | Close any extra copy of the game or test bot and try hosting again. | On newer builds, the host can change **Connect → Advanced → Local UDP port** before hosting. Send the updated address including the new number. |
+| Port busy or denied | Close any extra copy of the game or test bot and try hosting again. | In v0.2.5, the host can change **Connect → Advanced → Local UDP port** before hosting. Send the updated address including the new number. |
 | Connected but no partner or shared traffic | Check that both players enabled Free Roam. Meet within 250 metres and check **Diagnostics → World sync**. | Open **Diagnostics → Recovery and feedback** and try **Refresh partner on foot** or **Resync nearby world** if available. |
 | A player disappears while loading | Let the game finish loading. Give the connection time to recover. | If the session ends, check that the host is still waiting. Retry the last address only if it hasn't changed. |
 | The session ends near a mission | Move both players away from story triggers. On VODKA the story guard can end a session. | Load a free-roam save on both PCs and try again away from the mission. |
 | The host's game closes when a friend joins | Save both logs before another attempt. Record whether either player saw **Connected**. | Compare game, runner and mod builds. Remove other multiplayer plugins for the test. If it repeats, stop and report the crash. Changing network settings alone may not help. |
 
-On newer builds, open **Connect → Last connection error** for the full message. **Try this** gives a short suggestion. For players managing their own router or coordinator, see [advanced network setup](p2-network.md).
+In v0.2.5, open **Connect → Last connection error** for the full message. **Try this** gives a short suggestion. For players managing their own router or coordinator, see [advanced network setup](p2-network.md).
 
 ## Report a problem
 
-On both PCs open **Diagnostics → Recovery and feedback → Export anonymous report** before starting another session. Look for `bc_coop_diagnostics.txt` beside the logs. Newer builds keep the latest network summary after a disconnect. If the game crashed, save the existing logs instead.
+On both PCs open **Diagnostics → Recovery and feedback → Export anonymous report** before starting another session. Look for `bc_coop_diagnostics.txt` beside the logs. Version 0.2.5 keeps the latest network summary after a disconnect. If the game crashed, save the existing logs instead.
 
 Copy this into a [GitHub issue](https://github.com/Rssln-0o0/bonnie_clyde/issues). Attach the two reports labelled host and guest if available.
 
