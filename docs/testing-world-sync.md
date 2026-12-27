@@ -17,9 +17,7 @@ The host is **H**, the guest is **G**.
    lines show the version, and both must match. Protocol 9 refuses an older build, and the notice
    says so.
 3. Both: set the log to debug in the console: `mod coop log level debug`.
-4. Both on the **same Wi-Fi**. H: **Host a session**. The menu shows **Same network: join** with an
-   address. G: **Join an address...** and type it. If nothing happens, H allows the game through
-   Windows Firewall (private networks) and you try again.
+4. On the same Wi-Fi, H chooses **Host a session → Address to share**. G selects **Join a friend** and enters the full Wi-Fi address. If joining fails, use [connection troubleshooting](guide.md#connection-troubleshooting).
 5. Both: Co-op menu > **Experimental**, switch on:
    - **Share the street (the host's people and traffic)**
    - **Share explosions (the host's)**

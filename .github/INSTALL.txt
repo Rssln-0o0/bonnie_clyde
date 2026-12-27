@@ -10,8 +10,13 @@ This build can crash or change persistent game state.
    For Larp, rename the plugin to bc_coop.dll and use bin\mods instead (F7).
 3. Load a free-roam save. Open F1, then Customization to choose your role.
 4. Both players enable Free Roam in Connect and set the same private session code.
-5. Host a session. The guest chooses Join by address and enters the host address.
-   The default port is UDP 30140.
+5. Same home? Use the same network. Different homes? Try joining the same
+   private Radmin VPN network first.
+   HOST: Connect > Host a session > Address to share. Send your friend the
+   full Wi-Fi, Ethernet or Radmin address for the network you both use.
+   FRIEND: Connect > Join a friend. Type the full address and press Enter.
+   If both are waiting, only one should host. If joining fails, check the
+   address and session code. See docs/guide.md for more fixes.
 6. Keep automatic fence credits off for the first test. Both players must opt in
    under Advanced > Synchronization before connecting for payment tests.
 7. For recovery or feedback, open Diagnostics > Recovery and feedback.
@@ -19,7 +24,7 @@ This build can crash or change persistent game state.
    Remove IPs, session codes, usernames and personal paths before sharing logs.
 
 Remove the installed ASI and any optional debug symbols with the game closed to uninstall.
-The included bc_coop_bot.exe is optional. It is not required for a two-player session.
+Skip bc_coop_bot.exe and bc_pair.exe for ordinary play.
 
 Project and source: https://github.com/Rssln-0o0/bonnie_clyde
 Original project: https://github.com/TalonEye/gta6coop by TalonEye

@@ -15,15 +15,35 @@ use crate::{Coop, SNAPSHOT_EVERY, STATS_EVERY, vicehook, world};
 /// Only fixed labels and counters. Never copy log lines or settings into this report.
 pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
     let path = debug::path().ok_or("Enable logging first")?.with_file_name("bc_coop_diagnostics.txt");
-    let data = format!(
+    let mut data = format!(
         "Bonnie & Clyde {}\nprotocol={}\nsync={}\nchannels={}\nwarnings={}\nrecoveries={}\nrefresh_requests={}\nsuppressed_hits={}\nsites={}\nbalance_changes={}\nledger_ready={}\npayment_pending={}\n",
         env!("CARGO_PKG_VERSION"), PROTOCOL, c.monitor.label(), c.roam.channels,
         c.monitor.warnings, c.monitor.recoveries, c.features.crowd.repairs, c.roam.suppressed,
         c.features.objects.site_count(), c.team.balance_changes, c.team.loot.ready,
         c.team.loot.mine.deposit > 0,
     );
+    if let Some(session) = &c.session {
+        data.push_str(&network_summary(&session.stats(), session.send_errors()));
+    } else if let Some(previous) = &c.last_network {
+        data.push_str(previous);
+    }
     std::fs::write(path, data).map_err(|_| "Could not write diagnostics")?;
     Ok("Saved bc_coop_diagnostics.txt in logs".into())
+}
+
+// Never include endpoint addresses, session IDs, player names or free-text errors.
+pub(crate) fn network_summary(st: &NetStats, errors: u64) -> String {
+    format!("network={}\nhello_attempts={}\nprobes_out={}\nprobes_in={}\nunreachable={}\ntimeouts={}\npeer_restarts={}\n",
+        stats_line(st, errors), st.hello_attempts, st.punch_sent, st.punch_received, st.closed_replies, st.timeouts, st.peer_restarts)
+}
+
+#[test]
+fn network_export_excludes_observed_address_and_session_id() {
+    let st = NetStats { mapped: Some("203.0.113.3:49999".parse().unwrap()), session_id: Some(987654321),
+        route: Some("Relay"), hello_attempts: 4, ..NetStats::default() };
+    let data = network_summary(&st, 0);
+    assert!(data.contains("Relay") && data.contains("hello_attempts=4"));
+    assert!(!data.contains("203.0.113.3") && !data.contains("49999") && !data.contains("987654321"));
 }
 
 /// What a player is doing, to log when it changes.
@@ -147,7 +167,9 @@ pub(crate) fn drain_trace(s: &Session) {
 pub(crate) fn stats_line(st: &NetStats, send_errors: u64) -> String {
     let ms = |v: Option<f32>| v.map_or("?".into(), |v| format!("{v:.1}"));
     format!(
-        "rtt {} ms (avg {}, worst {:.1}); sent {} ({} B, {send_errors} refused by Windows); received {} ({} B); their states {} (missed {}, late {}, impossible {}); bad {}, foreign {}, refused hellos {}; pings {}/pongs {}",
+        "route {} ({} changes), coordinator {}, mapping {}, control errors {}/{}, dropped frames {}, RTT variation {} ms, refreshes {}, recovered {}/{}; rtt {} ms (avg {}, worst {:.1}); sent {} ({} B, {send_errors} refused by Windows); received {} ({} B); their states {} (missed {}, late {}, impossible {}); bad {}, foreign {}, refused hellos {}; pings {}/pongs {}",
+        st.route.unwrap_or("direct"), st.route_changes, st.coordinator.unwrap_or("off"), st.mapping.unwrap_or("off"),
+        st.registration_errors, st.discovery_errors, st.discarded_frames, ms(st.jitter_ms), st.refreshes, st.recoveries, st.timeouts + st.peer_restarts,
         ms(st.rtt_last_ms),
         ms(st.rtt_avg_ms),
         st.rtt_max_ms,

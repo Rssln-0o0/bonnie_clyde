@@ -99,7 +99,7 @@ pub fn no_answer(host: SocketAddr) -> String {
     } {
         format!("the host must be hosting already, on UDP {port}, and allow the game through Windows Firewall")
     } else {
-        format!("the host must be hosting already and forward UDP {port} on their router; or use No port forwarding (both at once)")
+        format!("check LAN/VPN membership or forward UDP {port} for internet play. No port forwarding? Try NAT punch together.")
     };
     format!("no answer from {host}: {what}")
 }
@@ -244,6 +244,28 @@ pub enum Drive {
 /// What has gone over the link since the session started.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NetStats {
+    pub mapped: Option<SocketAddr>,
+    pub mapping: Option<&'static str>,
+    pub route: Option<&'static str>,
+    pub coordinator: Option<&'static str>,
+    pub relay_allowed: bool,
+    pub route_changes: u64,
+    pub discarded_frames: u64,
+    pub registration_errors: u64,
+    pub discovery_errors: u64,
+    pub jitter_ms: Option<f32>,
+    pub refreshes: u64,
+    pub peer_restarts: u64,
+    pub timeouts: u64,
+    pub recoveries: u64,
+    pub recovering: bool,
+    pub hello_attempts: u64,
+    pub punch_sent: u64,
+    pub punch_received: u64,
+    pub closed_replies: u64,
+    pub requested_port: Option<u16>,
+    pub retry_limit_secs: u64,
+    pub retry_started: Option<Instant>,
     /// Names the session in both players' logs (the host makes it up).
     pub session_id: Option<u64>,
     pub sent: u64,
@@ -303,9 +325,6 @@ struct Shared {
     /// The partner's recent one-off events (kind, id): each is sent three
     /// times.
     once_seen: VecDeque<(u8, u32)>,
-    /// "Port closed" answers (the other side is gone): traced one by one,
-    /// then only every hundredth.
-    closed_answers: u64,
     /// On a guest: the host's entity rounds not yet taken, oldest first.
     ents: VecDeque<(u32, Vec<Ent>)>,
     /// On a guest: the host's prop rounds not yet taken, oldest first.
@@ -416,7 +435,7 @@ impl Shared {
             offsets: VecDeque::new(),
             marks_seen: VecDeque::new(),
             once_seen: VecDeque::new(),
-            closed_answers: 0,
+
             ents: VecDeque::new(),
             props: VecDeque::new(),
             hazards: VecDeque::new(),
@@ -449,6 +468,7 @@ impl Shared {
             self.pings.clear();
             self.offsets.clear();
             self.stats.rtt_last_ms = None;
+            self.stats.jitter_ms = None;
             self.stats.rtt_avg_ms = None;
             self.stats.clock_offset_ms = None;
             self.stats.clock_offset_rtt_ms = None;
@@ -468,13 +488,14 @@ impl Shared {
     }
 }
 
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Send counters, shared by the game thread and the reading thread.
 #[derive(Default)]
 struct Sent {
+    route: Option<Mutex<crate::assist::Route>>,
     packets: AtomicU64,
     bytes: AtomicU64,
     errors: AtomicU64,
@@ -551,16 +572,19 @@ impl Session {
     }
 
     /// Joins `host` from the known port `local_port` (the game passes
-    /// [`crate::DEFAULT_PORT`]), so a host punching with
+    /// its configured UDP port), so a host punching with
     /// [`Session::host_punch`] reaches it. If that port is taken (both
     /// games on one PC) any free port is used and the trace says so.
     pub fn join_punch(host: SocketAddr, local_port: u16, me: Me, timing: Timing, drive: Drive) -> std::io::Result<Session> {
         let ip = unspecified_for(host);
         let (socket, busy) = match UdpSocket::bind(SocketAddr::new(ip, local_port)) {
             Ok(s) => (s, None),
-            Err(e) => (UdpSocket::bind(SocketAddr::new(ip, 0))?, Some(e)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse =>
+                (UdpSocket::bind(SocketAddr::new(ip, 0))?, Some(e)),
+            Err(e) => return Err(e),
         };
-        let session = Session::start(socket, me, Some(host), None, timing, drive)?;
+        let session = Session::start(socket, me, Some(host), Some(host), timing, drive)?;
+        lock(&session.shared).stats.requested_port = (local_port != 0).then_some(local_port);
         let line = match busy {
             None => format!("bound port {local_port} for the host's punches"),
             Some(e) => format!("port {local_port} is busy ({e}): joining from port {} instead, so the host's punches will not reach this end", session.port),
@@ -584,6 +608,30 @@ impl Session {
     }
 
     fn start(socket: UdpSocket, me: Me, target: Option<SocketAddr>, punch: Option<SocketAddr>, timing: Timing, drive: Drive) -> std::io::Result<Session> {
+        Self::start_link(socket, me, target, punch, timing, drive, None, &[])
+    }
+
+    /// Explicit discovery on the actual listening socket, without a coordinator.
+    pub fn discover(port: u16, me: Me, timing: Timing, drive: Drive, servers: &[SocketAddr]) -> std::io::Result<Session> {
+        if servers.is_empty() { return Err(std::io::Error::other("Set BC_STUN to IPv4:port first")); }
+        Self::start_link(UdpSocket::bind(("0.0.0.0", port))?, me, None, None, timing, drive, None, servers)
+    }
+
+    /// The coordinator is the stable logical address. Route validates each physical sender.
+    pub fn assisted(host: bool, port: u16, me: Me, timing: Timing, drive: Drive, config: crate::assist::Config, servers: &[SocketAddr]) -> std::io::Result<Session> {
+        let server = config.server;
+        let route = crate::assist::Route::new(config, host)?;
+        let socket = match UdpSocket::bind(("0.0.0.0", port)) {
+            Err(e) if !host && e.kind() == ErrorKind::AddrInUse => UdpSocket::bind(("0.0.0.0", 0))?,
+            result => result?,
+        };
+        let session = Self::start_link(socket, me, (!host).then_some(server), Some(server), timing, drive, Some(route), servers)?;
+        lock(&session.shared).stats.requested_port = (port != 0).then_some(port);
+        Ok(session)
+    }
+
+    fn start_link(socket: UdpSocket, me: Me, target: Option<SocketAddr>, punch: Option<SocketAddr>, timing: Timing, drive: Drive, route: Option<crate::assist::Route>, servers: &[SocketAddr]) -> std::io::Result<Session> {
+        let discovery = crate::stun::Discovery::new(servers)?;
         let me = Me { name: clean_name(&me.name), role: me.role, code: clean_code(&me.code), version: clean_version(&me.version) };
         match drive {
             Drive::Thread => socket.set_read_timeout(Some(Duration::from_millis(50)))?,
@@ -606,9 +654,9 @@ impl Session {
             shared.trace(format!("joining {t} from {local}, protocol {PROTOCOL}, {drive:?}"));
         }
         let shared = Arc::new(Mutex::new(shared));
-        let sent = Arc::new(Sent::default());
+        let sent = Arc::new(Sent { route: route.map(Mutex::new), ..Sent::default() });
         let stop = Arc::new(AtomicBool::new(false));
-        let link = Link { socket: socket.try_clone()?, shared: shared.clone(), sent: sent.clone(), stop: stop.clone(), target, punch, timing, st: LinkState::new() };
+        let link = Link { discovery, socket: socket.try_clone()?, shared: shared.clone(), sent: sent.clone(), stop: stop.clone(), target, punch, timing, st: LinkState::new() };
         let (thread, polled) = match drive {
             Drive::Thread => (Some(std::thread::Builder::new().name("bc_coop-link".into()).spawn(move || link.run())?), None),
             Drive::Polled => (None, Some(Mutex::new(link))),
@@ -1213,7 +1261,12 @@ fn send(socket: &UdpSocket, sent: &Sent, to: SocketAddr, msg: &Msg) {
     if !bytes.is_empty() && bytes.len() <= MAX_PACKET {
         // A lost or refused datagram is not an error worth stopping for: the
         // next state or ping replaces it. It is counted.
-        match socket.send_to(&bytes, to) {
+        let result = match &sent.route {
+            Some(route) => lock(route).send(socket, &bytes),
+            None => socket.send_to(&bytes, to),
+        };
+        match result {
+            Ok(0) => (),
             Ok(n) => {
                 sent.packets.fetch_add(1, Ordering::Relaxed);
                 sent.bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -1277,6 +1330,7 @@ fn kind(msg: &Msg) -> &'static str {
 
 /// The reading thread.
 struct Link {
+    discovery: crate::stun::Discovery,
     socket: UdpSocket,
     shared: Arc<Mutex<Shared>>,
     sent: Arc<Sent>,
@@ -1334,13 +1388,24 @@ enum Recv {
     Over,
 }
 
+// Probe early while the other router mapping is fresh. Respect shorter
+// custom intervals and return to the steady cadence after the initial burst.
+fn retry_gap(sent: u64, normal: Duration) -> Duration {
+    match sent {
+        0..=2 => normal.min(Duration::from_millis(150)),
+        3..=5 => normal.min(Duration::from_millis(350)),
+        _ => normal,
+    }
+}
+
 impl Link {
     fn send(&self, to: SocketAddr, msg: &Msg) {
         send(&self.socket, &self.sent, to, msg);
     }
 
     fn run(mut self) {
-        let mut buf = [0u8; MAX_PACKET + 1];
+        let mut buf = [0u8; crate::assist::LIMIT + 1];
+        if !self.keep_up() { return; }
         while !self.stop.load(Ordering::Relaxed) {
             if matches!(self.recv_one(&mut buf), Recv::Over) || !self.keep_up() {
                 return;
@@ -1351,7 +1416,7 @@ impl Link {
 
     /// Everything that arrived, then the link's upkeep.
     fn poll(&mut self) {
-        let mut buf = [0u8; MAX_PACKET + 1];
+        let mut buf = [0u8; crate::assist::LIMIT + 1];
         // A bound, so a flood cannot hold the frame.
         for _ in 0..512 {
             match self.recv_one(&mut buf) {
@@ -1366,7 +1431,36 @@ impl Link {
     fn recv_one(&mut self, buf: &mut [u8]) -> Recv {
         match self.socket.recv_from(buf) {
             Ok((len, from)) => {
-                let decoded = decode(&buf[..len]);
+                let packet = &buf[..len];
+                if self.discovery.receive(from, packet) { return Recv::Got; }
+                let (from, data) = if let Some(route) = &self.sent.route {
+                    // A process restart changes the signed identity, even though the
+                    // logical address stays fixed. Invalidate old queues before the
+                    // new process can send gameplay or skip the session code check.
+                    let mut shared = lock(&self.shared);
+                    if matches!(shared.status, Status::Closed(_)) { return Recv::Over; }
+                    let mut route = lock(route);
+                    let previous = route.identity;
+                    let frame = route.receive(from, packet);
+                    if previous.is_some() && previous != route.identity && let Some(old) = shared.partner.take() {
+                        let guest = self.target.is_some();
+                        let reason = if guest { "host restarted" } else { "reconnected" };
+                        shared.event(Event::Left { name: old.name, reason: reason.into() });
+                        shared.status = if guest { Status::Connecting } else { Status::Waiting };
+                        shared.stats.peer_restarts += 1;
+                        shared.stats.recovering = true;
+                        shared.stats.hello_attempts = 0;
+                        shared.stats.punch_received = 0;
+                        shared.stats.closed_replies = 0;
+                        if guest { shared.stats.session_id = None; }
+                        self.st = LinkState::new();
+                        self.st.reconnecting = guest;
+                        shared.trace("Peer process changed, requiring a fresh handshake".into());
+                    }
+                    let Some(frame) = frame else { return Recv::Got };
+                    frame
+                } else { (from, packet) };
+                let decoded = decode(data);
                 let mut s = lock(&self.shared);
                 if matches!(s.status, Status::Closed(_)) {
                     return Recv::Over;
@@ -1374,10 +1468,18 @@ impl Link {
                 s.stats.received += 1;
                 s.stats.received_bytes += len as u64;
                 match decoded {
-                    // A punch only opens a router on its way here: nothing to
-                    // answer, and not spam from a stranger. The first says
-                    // the way in is open.
+                    // Never reply to arbitrary probes or trust them as a handshake.
                     Some(Msg::Punch) => {
+                        // A probe is never authorization to redirect a hello or its code.
+                        if self.punch != Some(from) && self.target != Some(from) {
+                            if self.punch.is_some() || self.target.is_some() { return Recv::Got; }
+                        } else {
+                            s.stats.punch_received += 1;
+                            if self.target == Some(from) && s.status == Status::Connecting
+                                && self.st.last_hello.is_some_and(|t| t.elapsed() >= Duration::from_millis(150)) {
+                                self.st.last_hello = None;
+                            }
+                        }
                         self.st.punches_seen += 1;
                         if self.st.punches_seen == 1 {
                             s.trace(format!("punch from {from}: the other side's packets get through"));
@@ -1391,7 +1493,7 @@ impl Link {
                         s.stats.bad += 1;
                         let n = s.stats.bad;
                         if n <= TRACE_EACH {
-                            let head = String::from_utf8_lossy(&buf[..len.min(60)]).into_owned();
+                            let head = "[payload omitted]";
                             s.trace(format!("bad datagram #{n} from {from}: {len} bytes, starts {head:?}"));
                         }
                     }
@@ -1402,10 +1504,16 @@ impl Link {
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => Recv::Idle,
             // On Windows a UDP socket reports the other side's closed port
             // this way; there may be more behind it.
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => {
+            // Windows reports a truncated UDP datagram as WSAEMSGSIZE.
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(10040) => {
+                lock(&self.shared).stats.bad += 1;
+                Recv::Got
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused) => {
                 let mut sh = lock(&self.shared);
-                sh.closed_answers += 1;
-                let n = sh.closed_answers;
+                sh.stats.closed_replies += 1;
+                let n = sh.stats.closed_replies;
                 if n <= TRACE_EACH || n.is_multiple_of(100) {
                     sh.trace(format!("the other side's port answered 'closed' (ICMP port unreachable), {n} times so far"));
                 }
@@ -1424,8 +1532,21 @@ impl Link {
     /// Hellos, pings and time-outs. False: the session is over.
     fn keep_up(&mut self) -> bool {
         let now = Instant::now();
-        self.punch_upkeep(now);
-        let LinkState { since_connecting, last_hello, last_ping, hellos, next_ping, reconnecting, .. } = &mut self.st;
+        let ready = {
+            let mut s = lock(&self.shared);
+            if matches!(s.status, Status::Closed(_)) { return false; }
+            self.discovery.tick(&self.socket, now, &mut s.stats);
+            if let Some(route) = &self.sent.route {
+                let mut r = lock(route);
+                let old = (s.stats.route, s.stats.coordinator);
+                r.tick(&self.socket, now, &mut s.stats);
+                let new = (s.stats.route, s.stats.coordinator);
+                if old != new { s.trace(format!("route {:?}, coordinator {:?}", new.0, new.1)); }
+                r.ready()
+            } else { true }
+        };
+        if ready && self.punch.is_some() { self.punch_upkeep(now); }
+        let LinkState { since_connecting, last_hello, last_ping, hellos, next_ping, reconnecting, last_punch, punches_sent, .. } = &mut self.st;
         let mut s = lock(&self.shared);
         match s.status.clone() {
             Status::Closed(why) => {
@@ -1435,9 +1556,27 @@ impl Link {
             Status::Connecting => {
                 let Some(host) = self.target else { return true };
                 let limit = if *reconnecting { self.timing.reconnect_for } else { self.timing.give_up };
+                s.stats.retry_started = Some(*since_connecting);
+                s.stats.retry_limit_secs = limit.as_secs();
                 if now.duration_since(*since_connecting) >= limit {
-                    let why = if *reconnecting {
+                    let why = if !ready {
+                        match s.stats.coordinator {
+                            Some("Waiting for peer") => "No host registered. Check pairing key and host mode.".into(),
+                            _ => "Coordinator unavailable. Check address, key, clocks and UDP access.".into(),
+                        }
+                    } else if s.stats.route.is_some() {
+                        if s.stats.relay_allowed { "Direct and relay handshake timed out. Check both routes.".into() }
+                        else { "Direct path timed out. Enable relay on all three ends or try VPN.".into() }
+                    } else if *reconnecting {
                         format!("lost the host at {host} and it did not take this end back in {:.0} s", limit.as_secs_f32())
+                    } else if s.stats.punch_received > 0 {
+                        "Probe arrived but no welcome. Check host and return route.".into()
+                    } else if s.stats.closed_replies > 0 {
+                        format!("UDP {} reported unreachable. Check host and port.", host.port())
+                    } else if self.sent.errors.load(Ordering::Relaxed) > 0 {
+                        "UDP send error. Check your adapter and route.".into()
+                    } else if self.punch.is_some() {
+                        "No NAT reply. Check both public IPs and ports, or try LAN/VPN.".into()
                     } else {
                         no_answer(host)
                     };
@@ -1446,9 +1585,10 @@ impl Link {
                     s.event(Event::Failed(why));
                     return false;
                 }
-                if last_hello.is_none_or(|at| now.duration_since(at) >= self.timing.hello_every) {
+                if ready && last_hello.is_none_or(|at| now.duration_since(at) >= retry_gap(*hellos, self.timing.hello_every)) {
                     *last_hello = Some(now);
                     *hellos += 1;
+                    s.stats.hello_attempts = *hellos;
                     if *hellos == 1 || hellos.is_multiple_of(5) {
                         s.trace(format!("hello #{hellos} to {host}"));
                     }
@@ -1464,6 +1604,8 @@ impl Link {
                     let name = p.name.clone();
                     s.trace(format!("nothing from {name} for {:.1} s: connection lost", silent.as_secs_f32()));
                     s.partner = None;
+                    s.stats.timeouts += 1;
+                    s.stats.recovering = true;
                     s.event(Event::Left { name, reason: "connection lost".into() });
                     if self.target.is_some() {
                         // A guest tries the host again for a while; getting
@@ -1473,6 +1615,11 @@ impl Link {
                         *since_connecting = now;
                         *last_hello = None;
                         *hellos = 0;
+                        s.stats.hello_attempts = 0;
+                        s.stats.closed_replies = 0;
+                        s.stats.punch_received = 0;
+                        *last_punch = None;
+                        *punches_sent = 0;
                         *reconnecting = true;
                     } else {
                         s.status = Status::Waiting;
@@ -1485,6 +1632,7 @@ impl Link {
                     // without dropping a valid peer or restarting a loading session.
                     *last_hello = Some(now);
                     let hello = Msg::Hello { protocol: PROTOCOL, name: s.me.name.clone(), role: s.me.role, code: s.me.code.clone(), version: s.me.version.clone() };
+                    s.stats.refreshes += 1;
                     s.trace("silent host: refreshing handshake".to_owned());
                     drop(s);
                     self.send(host, &hello);
@@ -1507,7 +1655,7 @@ impl Link {
         true
     }
 
-    /// On a punching host: punches to the guest's address while waiting and
+    /// NAT punch peers send probes while waiting for each other and
     /// for [`PUNCH_AFTER_JOIN`] after the guest joined; starts and stops
     /// are traced.
     fn punch_upkeep(&mut self, now: Instant) {
@@ -1521,22 +1669,24 @@ impl Link {
             _ => st.joined_at = None,
         }
         let want = match s.status {
-            Status::Waiting => true,
-            Status::Connected => st.joined_at.is_some_and(|at| now.duration_since(at) < PUNCH_AFTER_JOIN),
+            Status::Waiting | Status::Connecting => true,
+            Status::Connected => st.joined_at.is_some_and(|at| now.duration_since(at) < PUNCH_AFTER_JOIN)
+                || s.partner.as_ref().is_some_and(|p| now.duration_since(p.last_heard) >= Duration::from_secs(6)),
             _ => false,
         };
         if want != st.punching {
             st.punching = want;
             if want {
-                s.trace(format!("punching towards {peer} every {} ms, so its packets get in without port forwarding", self.timing.punch_every.as_millis()));
+                s.trace(format!("punching towards {peer}, steady interval {} ms", self.timing.punch_every.as_millis()));
             } else {
                 s.trace(format!("stopped punching towards {peer} after {} punches", st.punches_sent));
             }
         }
-        drop(s);
-        if want && st.last_punch.is_none_or(|at| now.duration_since(at) >= self.timing.punch_every) {
+        if want && st.last_punch.is_none_or(|at| now.duration_since(at) >= retry_gap(st.punches_sent, self.timing.punch_every)) {
             st.last_punch = Some(now);
             st.punches_sent += 1;
+            s.stats.punch_sent += 1;
+            drop(s);
             send(&self.socket, &self.sent, peer, &Msg::Punch);
         }
     }
@@ -1598,6 +1748,8 @@ impl Link {
                 None => {
                     s.partner = Some(Partner { addr: from, name: name.clone(), version, role, last_heard: now, state: None, world: None });
                     s.status = Status::Connected;
+                    if s.stats.recovering { s.stats.recoveries += 1; s.stats.recovering = false; }
+                    s.stats.retry_started = None;
                     s.trace(format!("{name} joined from {from}; welcome sent"));
                     s.event(Event::Joined { name, role });
                 }
@@ -1697,12 +1849,15 @@ impl Link {
                     let name = clean_name(&name);
                     s.partner = Some(Partner { addr: from, name: name.clone(), version: clean_version(&version), role, last_heard: now, state: None, world: None });
                     s.status = Status::Connected;
+                    if s.stats.recovering { s.stats.recoveries += 1; s.stats.recovering = false; }
+                    s.stats.retry_started = None;
                     s.stats.session_id = Some(session);
                     s.trace(format!("welcomed by {name} ({role:?}) into session {session:016x}"));
                     s.event(Event::Joined { name, role });
                 }
             },
             Msg::Reject { reason } => {
+                if s.status != Status::Connecting { return; }
                 s.partner = None;
                 s.trace(format!("refused by the host: {reason}"));
                 let why = format!("the host refused: {reason}");
@@ -1975,6 +2130,10 @@ fn take_pong(s: &mut Shared, id: u32, their_wall: u64) {
     let rtt = sent_at.elapsed().as_secs_f32() * 1000.0;
     let st = &mut s.stats;
     st.pongs += 1;
+    if let Some(last) = st.rtt_last_ms {
+        let delta = (rtt - last).abs();
+        st.jitter_ms = Some(st.jitter_ms.map_or(delta, |j| j + (delta - j) / 8.0));
+    }
     st.rtt_last_ms = Some(rtt);
     st.rtt_avg_ms = Some(st.rtt_avg_ms.map_or(rtt, |a| a * 0.8 + rtt * 0.2));
     st.rtt_max_ms = st.rtt_max_ms.max(rtt);
@@ -2080,6 +2239,15 @@ fn take_mark(s: &mut Shared, id: u32, note: String) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn startup_retry_is_bounded_and_respects_short_custom_intervals() {
+        let normal = Duration::from_secs(1);
+        assert_eq!(retry_gap(1, normal), Duration::from_millis(150));
+        assert_eq!(retry_gap(4, normal), Duration::from_millis(350));
+        assert_eq!(retry_gap(6, normal), normal);
+        assert_eq!(retry_gap(2, Duration::from_millis(50)), Duration::from_millis(50));
+    }
 
     #[test]
     fn no_answer_says_what_to_try() {

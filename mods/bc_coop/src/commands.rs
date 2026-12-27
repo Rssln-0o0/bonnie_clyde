@@ -15,12 +15,14 @@ use crate::{Coop, coop, end_session, link, selftest, start_session, version, wor
 /// Something asked for from the menu or the console.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    Assisted { host: bool },
+    Discover,
     Host { port: Option<u16>, code: Option<String> },
     Join { address: String, code: Option<String> },
     /// Host with hole punching towards the friend's address (no port
     /// forwarding needed when their router plays along).
     HostPunch { friend: String },
-    /// Join from the default port, so the host's punches reach this end.
+    /// Join from the configured port, so the host's punches reach this end.
     JoinPunch { address: String },
     Leave,
     Suppressor(Option<bool>),
@@ -59,9 +61,9 @@ pub(crate) enum Action {
 
 /// The first words of the built-in commands; any other first word goes to
 /// the features.
-const BUILT_IN: &[&str] = &["suppressor", "fieldtest", "field-test", "punch", "set", "status", "host", "join", "leave", "role", "name", "code", "sync", "rule", "hud", "reset", "unstick", "selftest", "self-test", "test", "tp", "mark", "dump", "log"];
+const BUILT_IN: &[&str] = &["suppressor", "fieldtest", "field-test", "pair", "discover", "punch", "set", "status", "host", "join", "leave", "role", "name", "code", "sync", "rule", "hud", "reset", "unstick", "selftest", "self-test", "test", "tp", "mark", "dump", "log"];
 
-const USAGE: &str = "mod coop [status | suppressor auto|on|off | set <setting> <value> | punch host <friend ip> | punch join <host ip> | bring | accept | decline | catchup | ping | say <n> | give health|ammo|weapon | wheel | switch | spectate on|off | host [port] [code] | join <address[:port]> [code] | leave | role jason|lucia|auto | name <name> | code <code>|none | sync on|off | sync air on|off | rule ff|wanted|revive|money on|off | hud on|off | reset | selftest | fieldtest [stop | learn car|police] | missions [status|now|list|tag <hex> mission|ambient|unknown [name]|name <hex> <name>] | companion [status|off|watch|drive|probe] | probe auto|stop|traffic|generators|clothes|native ... | objects [status|on|off|booms on|off|spawn on|off] | tp | mark [note] | dump | log [level <error|warn|info|debug|trace> | tail [lines] | new | send [last|current]]]";
+const USAGE: &str = "mod coop [status | pair host|join | discover | suppressor auto|on|off | set <setting> <value> | punch host <friend ip> | punch join <host ip> | bring | accept | decline | catchup | ping | say <n> | give health|ammo|weapon | wheel | switch | spectate on|off | host [port] [code] | join <address[:port]> [code] | leave | role jason|lucia|auto | name <name> | code <code>|none | sync on|off | sync air on|off | rule ff|wanted|revive|money on|off | hud on|off | reset | selftest | fieldtest [stop | learn car|police] | missions [status|now|list|tag <hex> mission|ambient|unknown [name]|name <hex> <name>] | companion [status|off|watch|drive|probe] | probe auto|stop|traffic|generators|clothes|native ... | objects [status|on|off|booms on|off|spawn on|off] | tp | mark [note] | dump | log [level <error|warn|info|debug|trace> | tail [lines] | new | send [last|current]]]";
 
 pub(crate) fn parse_command(args: &str) -> Result<Action, String> {
     let words: Vec<&str> = args.split_whitespace().collect();
@@ -77,6 +79,9 @@ pub(crate) fn parse_command(args: &str) -> Result<Action, String> {
         ["host", p, code] => Action::Host { port: Some(port(p)?), code: Some((*code).to_owned()) },
         ["join", address] => Action::Join { address: (*address).to_owned(), code: None },
         ["join", address, code] => Action::Join { address: (*address).to_owned(), code: Some((*code).to_owned()) },
+        ["pair", "host"] => Action::Assisted { host: true },
+        ["pair", "join"] => Action::Assisted { host: false },
+        ["discover"] => Action::Discover,
         ["punch", "host", friend] => Action::HostPunch { friend: (*friend).to_owned() },
         ["punch", "join", address] => Action::JoinPunch { address: (*address).to_owned() },
         ["punch", ..] => return Err("punch host <your friend's IP> | punch join <the host's IP>: both of you at the same time, no port forwarding".into()),
@@ -116,7 +121,24 @@ pub(crate) fn parse_command(args: &str) -> Result<Action, String> {
 
 /// `host`, `host:port`, `1.2.3.4`, `1.2.3.4:port` or `[::1]:port`, with
 /// `default_port` where none is given. Names are looked up.
+fn bind_message(port: u16, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::AddrInUse => format!("UDP {port} busy. Change the port in Connect > Advanced."),
+        std::io::ErrorKind::PermissionDenied => format!("UDP {port} denied. Try a different local port."),
+        _ => format!("Cannot open UDP {port}: {e}"),
+    }
+}
+
 fn parse_address(text: &str, default_port: u16) -> Result<SocketAddr, String> {
+    let addr = resolve(text, default_port)?;
+    let IpAddr::V4(ip) = addr.ip() else {return Err("Use the host's IPv4 address".into())};
+    if addr.port()==0 || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+        return Err("Enter one IPv4 address and a port from 1 to 65535".into())
+    }
+    Ok(addr)
+}
+
+fn resolve(text: &str, default_port: u16) -> Result<SocketAddr, String> {
     let text = text.trim();
     if let Ok(a) = text.parse::<SocketAddr>() {
         return Ok(a);
@@ -149,7 +171,8 @@ pub(crate) fn status_line(c: &Coop) -> String {
         }
         Status::Closed(why) => format!("ended: {why}"),
     };
-    format!("{link}; {me}")
+    let st = s.stats();
+    format!("{link}; {me}; route {}, service {}, mapping {}, recoveries {}/{}", st.route.unwrap_or("direct"), st.coordinator.unwrap_or("off"), st.mapping.unwrap_or("off"), st.recoveries, st.timeouts + st.peer_restarts)
 }
 
 pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
@@ -157,6 +180,25 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
     let c = guard.as_mut().ok_or("not loaded")?;
     match action {
         Action::Status => Ok(status_line(c)),
+        Action::Assisted { .. } | Action::Discover => {
+            let servers = coop_net::assist::stun_servers().map_err(|e| e.to_string())?;
+            let pair = match action {
+                Action::Assisted { host } => Some((host, coop_net::assist::Config::from_env().map_err(|e| e.to_string())?)),
+                _ if servers.is_empty() => return Err("Set BC_STUN to IPv4:port first".into()),
+                _ => None,
+            };
+            end_session(m, c, "a new session was started");
+            crate::refresh_role(m, c, game::player_ped(m));
+            let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
+            let (drive, timing) = link();
+            let session = match pair {
+                Some((host, config)) => Session::assisted(host, c.settings.port, me, timing, drive, config, &servers),
+                None => Session::discover(c.settings.port, me, timing, drive, &servers),
+            }.map_err(|e| format!("Cannot start network discovery: {e}"))?;
+            let port = session.port();
+            start_session(c, session);
+            Ok(format!("Discovery active on UDP {port}. See Connect for status."))
+        }
         Action::Suppressor(mode) => {
             if c.session.is_none() {
                 return Err("Host or join before setting a weapon override".into());
@@ -182,18 +224,12 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             let (drive, timing) = link();
             let s = Session::host_on(c.settings.port, me, timing, drive).map_err(|e| {
                 dlog!(Warn, "net", "can't listen on UDP port {}: {e} ({:?})", c.settings.port, e.kind());
-                format!("can't listen on UDP port {}: {e}", c.settings.port)
+                bind_message(c.settings.port, &e)
             })?;
             let port = s.port();
             dlog!(Info, "net", "hosting on UDP port {port} as {} ({:?}), session code {}", c.settings.name, c.role, if c.settings.code.is_empty() { "none" } else { "set" });
             start_session(c, s);
-            let suffix = if port == DEFAULT_PORT { String::new() } else { format!(":{port}") };
-            // Not logged: addresses stay out of logs (they get shared).
-            let lan = coop_net::lan_address().map_or_else(String::new, |ip| format!(" On your network they join {ip}{suffix}."));
-            Ok(format!(
-                "hosting on UDP port {port}{}.{lan} Over the internet they join your public IP{suffix}, and you forward UDP {port} on your router (or both use No port forwarding).",
-                if c.settings.code.is_empty() { String::new() } else { " (code set)".to_owned() },
-            ))
+            Ok("Waiting for your friend. Open Address to share.".into())
         }
         Action::Join { address, code } => {
             let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "join {address:?}: {e}"))?;
@@ -201,6 +237,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             if let Some(code) = code {
                 c.settings.code = coop_net::clean_code(&code);
             }
+            c.settings.last_punch = false;
             c.settings.last_join = Some(address.clone());
             c.settings.save(m);
             // Console actions may start a session without opening the menu.
@@ -213,7 +250,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             })?;
             dlog!(Info, "net", "joining {addr} ({address:?}) as {} ({:?}) from local UDP port {}", c.settings.name, c.role, s.port());
             start_session(c, s);
-            Ok(format!("joining {addr}..."))
+            Ok("Joining your friend...".into())
         }
         Action::HostPunch { friend } => {
             let peer = parse_address(&friend, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "punch host {friend:?}: {e}"))?;
@@ -224,28 +261,34 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             let (drive, timing) = link();
             let s = Session::host_punch(c.settings.port, me, timing, drive, peer).map_err(|e| {
                 dlog!(Warn, "net", "can't listen on UDP port {}: {e} ({:?})", c.settings.port, e.kind());
-                format!("can't listen on UDP port {}: {e}", c.settings.port)
+                bind_message(c.settings.port, &e)
             })?;
             dlog!(Info, "net", "hosting on UDP port {} with hole punching towards the friend (address kept out of the log)", s.port());
             start_session(c, s);
-            Ok("hosting without port forwarding: your friend picks \"Join without port forwarding\" with your public IP, now".into())
+            Ok(format!("NAT punch active. Friend joins your public IPv4 on UDP {}.", c.settings.port))
         }
         Action::JoinPunch { address } => {
             let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "punch join: {e}"))?;
             end_session(m, c, "a new session was started");
+            c.settings.last_punch = true;
             c.settings.last_join = Some(address.clone());
             c.settings.save(m);
             // Console actions may start a session without opening the menu.
             crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
             let (drive, timing) = link();
-            let s = Session::join_punch(addr, DEFAULT_PORT, me, timing, drive).map_err(|e| {
+            let s = Session::join_punch(addr, c.settings.port, me, timing, drive).map_err(|e| {
                 dlog!(Warn, "net", "can't open a UDP socket: {e} ({:?})", e.kind());
-                format!("can't open a UDP socket: {e}")
+                bind_message(c.settings.port, &e)
             })?;
+            let local = s.port();
             dlog!(Info, "net", "joining with hole punching from local UDP port {}", s.port());
             start_session(c, s);
-            Ok(format!("joining {addr} without port forwarding..."))
+            if local != c.settings.port {
+                Ok(format!("UDP {} busy. Using {local}. Host should punch your IP:{local}.", c.settings.port))
+            } else {
+                Ok(format!("NAT punch from UDP {local}. Waiting for host."))
+            }
         }
         Action::Leave => {
             if c.session.is_none() {
@@ -478,6 +521,9 @@ mod tests {
         assert_eq!(parse_command("punch host 1.2.3.4"), Ok(Action::HostPunch { friend: "1.2.3.4".into() }));
         assert_eq!(parse_command("punch join 1.2.3.4"), Ok(Action::JoinPunch { address: "1.2.3.4".into() }));
         assert!(parse_command("punch").is_err());
+        assert_eq!(parse_command("pair host"), Ok(Action::Assisted { host: true }));
+        assert_eq!(parse_command("pair join"), Ok(Action::Assisted { host: false }));
+        assert_eq!(parse_command("discover"), Ok(Action::Discover));
         assert_eq!(parse_command("set down_health 40"), Ok(Action::Set(Set::DownHealth(40))));
         assert_eq!(parse_command("set bleed_out 60"), Ok(Action::Set(Set::BleedOut(60))));
         assert_eq!(parse_command("set spectate off"), Ok(Action::Set(Set::Spectate(false))));
@@ -505,10 +551,19 @@ mod tests {
     }
 
     #[test]
+    fn port_diagnostics_distinguish_busy_and_denied() {
+        use std::io::ErrorKind;
+        assert!(bind_message(32000, &ErrorKind::AddrInUse.into()).contains("32000 busy"));
+        assert!(bind_message(31000, &ErrorKind::PermissionDenied.into()).contains("31000 denied"));
+    }
+
+    #[test]
     fn addresses_take_the_default_port_when_none_is_given() {
         assert_eq!(parse_address("10.0.0.2", 30140), Ok("10.0.0.2:30140".parse().unwrap()));
         assert_eq!(parse_address("10.0.0.2:4000", 30140), Ok("10.0.0.2:4000".parse().unwrap()));
-        assert_eq!(parse_address("[::1]:4000", 30140), Ok("[::1]:4000".parse().unwrap()));
+        for addr in ["[::1]:4000","0.0.0.0","255.255.255.255","224.0.0.1","10.0.0.2:0"] {
+            assert!(parse_address(addr,30140).is_err());
+        }
         assert_eq!(parse_address("localhost", 30140).map(|a| a.port()), Ok(30140));
         assert!(parse_address("no such host.invalid", 30140).is_err());
     }

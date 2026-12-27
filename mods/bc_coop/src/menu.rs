@@ -29,7 +29,7 @@ pub(crate) enum Field {
 impl Field {
     fn label(self) -> &'static str {
         match self {
-            Field::Address => "Join: type the host's address",
+            Field::Address => "Enter the address your friend sent you",
             Field::Name => "Your name",
             Field::Code => "Session code (empty: none)",
             Field::PunchFriend => "No port forwarding: your friend's public IP",
@@ -123,8 +123,20 @@ pub(crate) fn done_is_private(f: Field) -> bool {
     matches!(f, Field::Bags | Field::Command | Field::Code | Field::Address | Field::PunchFriend | Field::PunchHost)
 }
 
-/// This PC's address on its network, looked up once a game run.
-static LAN: std::sync::OnceLock<Option<std::net::IpAddr>> = std::sync::OnceLock::new();
+fn connection_tip(reason: &str) -> &'static str {
+    if reason.contains("wrong session code") { "Match the session code" }
+    else if reason.contains("protocol") { "Use the same mod build" }
+    else if reason.contains("two players") { "Ask the host to free a spot" }
+    else if reason.contains("busy") || reason.contains("denied") { "Change port in Advanced" }
+    else if reason.contains("BC_") || reason.contains("Coordinator") || reason.contains("coordinator") { "Check private server setup" }
+    else if reason.contains("IPv4") || reason.contains("can't find") { "Retype the full address" }
+    else if reason.contains("ended the session") { "Ask your friend to host again" }
+    else { "Check address and network" }
+}
+
+fn retry(address: String, punch: bool) -> Action {
+    if punch { Action::JoinPunch { address } } else { Action::Join { address, code: None } }
+}
 
 pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions: &mut Vec<Action>, begin: &mut Option<Field>) {
     let view = c.session.as_ref().map(|s| s.view());
@@ -138,44 +150,129 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
     ui.submenu("Connect", |ui| {
         ui.info("Session", status_short(c));
         if c.session.is_none() {
-            ui.toggle("Free Roam", &mut c.roam.enabled);
-            ui.info("Mode", if c.roam.enabled { "Enable on both PCs" } else { "Classic" });
-            if c.roam.enabled {
-                ui.info("Story guard", if crate::vicehook::active() { "Leave on detection" } else { "Block known starts" });
-            }
-            if ui.button_with("Session code", if c.settings.code.is_empty() { "none" } else { "set" }) {
-                *begin = Some(Field::Code);
-            }
-            ui.separator();
-            if ui.button_with("Host a session", format!("UDP {}", c.settings.port)) {
+            if ui.button("Host a session") {
                 actions.push(Action::Host { port: None, code: None });
             }
-            if let Some(last) = c.settings.last_join.clone()
-                && ui.button_with("Rejoin", last.clone())
+            if ui.button("Join a friend") { *begin = Some(Field::Address); }
+            if let Some(last) = &c.settings.last_join
+                && !c.settings.last_punch && ui.button("Retry last address")
             {
-                actions.push(Action::Join { address: last, code: None });
+                actions.push(retry(last.clone(), false));
             }
-            if ui.button("Join by address...") {
-                *begin = Some(Field::Address);
+            if let Some(reason) = &c.connection_error {
+                ui.info("Try this", connection_tip(reason));
+                ui.submenu("Last connection error", |ui| {
+                    let mut line = String::new();
+                    for word in reason.split_whitespace().take(48) {
+                        if line.len()+word.len()>38 && !line.is_empty() {
+                            ui.info(&line, "");
+                            line.clear();
+                        }
+                        if !line.is_empty() { line.push(' '); }
+                        line.push_str(word);
+                    }
+                    if !line.is_empty() { ui.info(&line, ""); }
+                });
             }
-            ui.submenu("Direct connection (NAT punch)", |ui| {
-                ui.info("How", "each types the other's public IP");
-                if ui.button("Host: type your friend's IP...") {
-                    *begin = Some(Field::PunchFriend);
-                }
-                if ui.button("Join: type the host's IP...") {
-                    *begin = Some(Field::PunchHost);
-                }
-            });
-        } else {
-            if let Some(v) = c.session.as_ref().map(|s| s.view()).filter(|v| v.hosting && v.status == Status::Waiting)
-                && let Some(ip) = *LAN.get_or_init(coop_net::lan_address)
-            {
-                ui.info("LAN address", if v.port == DEFAULT_PORT { ip.to_string() } else { format!("{ip}:{}", v.port) });
+            ui.separator();
+            ui.toggle("Free Roam", &mut c.roam.enabled);
+            if ui.button_with("Session code", if c.settings.code.is_empty() { "Off" } else { "Set" }) {
+                *begin = Some(Field::Code);
+            }
+            ui.info("Both players", "Match these settings");
+        } else if let (Some(session), Some(v)) = (&c.session, &view) {
+            let st = session.stats();
+            if v.hosting && st.route.is_none() && st.punch_sent == 0 {
+                ui.submenu("Address to share", |ui| {
+                    ui.info("Send one row privately", "Include the full number");
+                    if ui.button("Refresh addresses") { c.adapters = None; }
+                    let rows = c.adapters.get_or_insert_with(crate::adapters::addresses);
+                    if rows.is_empty() { ui.info("No address found", "Check Wi-Fi or VPN"); }
+                    for (name, ip) in rows.iter() { ui.info(name, format!("{ip}:{}", v.port)); }
+                    if let Some(addr) = st.mapped { ui.info("Internet (STUN)", addr.to_string()); }
+                });
+                if !connected { ui.info("Your friend selects", "Join a friend"); }
+            }
+            if !connected && st.route.is_none() && st.punch_sent > 0 {
+                ui.info("NAT punch", "Both use Advanced");
+            }
+            if !connected && st.route.is_some() {
+                ui.info("Pairing", st.coordinator.unwrap_or("Starting"));
+            }
+            if v.status == Status::Connecting && let Some(t) = st.retry_started {
+                ui.info("Time remaining", format!("{} seconds", st.retry_limit_secs.saturating_sub(t.elapsed().as_secs())));
             }
             ui.info("Mode", if c.roam.enabled { "Free Roam" } else { "Classic" });
-            if ui.button("Disconnect") { actions.push(Action::Leave); }
+            if ui.button(if v.status == Status::Connecting { "Cancel" } else { "Disconnect" }) { actions.push(Action::Leave); }
         }
+        ui.submenu("How to play together", |ui| {
+            ui.info("Same house", "Use the same network");
+            ui.info("Different houses", "Try Radmin VPN together");
+            ui.info("Both players", "Match Free Roam and code");
+            ui.info("One player", "Host a session");
+            ui.info("Host", "Open Address to share");
+            ui.info("Use the row for", "Wi-Fi, Ethernet or Radmin");
+            ui.info("Friend", "Join a friend");
+            ui.info("Enter the full address", "Then press Enter");
+        });
+        // Keep the page mounted when an advanced action starts or ends a session.
+        ui.submenu("Advanced", |ui| {
+            if let (Some(session), Some(v)) = (&c.session, &view) {
+                let st = session.stats();
+                ui.info("Session", status_short(c));
+                ui.info("Local UDP", v.port.to_string());
+                if let Some(route) = st.route {
+                    ui.info("Route", route);
+                    ui.info("Coordinator", st.coordinator.unwrap_or("Starting"));
+                    ui.info("Relay available", if st.relay_allowed { "Yes" } else { "No" });
+                    ui.info("Route changes", st.route_changes.to_string());
+                    ui.info("Discarded frames", st.discarded_frames.to_string());
+                }
+                if let Some(mapping) = st.mapping {
+                    ui.info("STUN mapping", mapping);
+                    if let Some(addr) = st.mapped { ui.info("Observed IPv4", addr.to_string()); }
+                }
+                if let Some(j) = st.jitter_ms { ui.info("RTT variation", format!("{j:.1} ms")); }
+                if st.timeouts + st.peer_restarts > 0 {
+                    ui.info("Recovery", if st.recovering { "Waiting for peer" } else { "Connected" });
+                    ui.info("Recovered / interruptions", format!("{} / {}", st.recoveries, st.timeouts + st.peer_restarts));
+                }
+                if st.refreshes > 0 { ui.info("Handshake refreshes", st.refreshes.to_string()); }
+                if let Some(requested) = st.requested_port.filter(|p| *p != v.port) {
+                    ui.info(&format!("UDP {requested} busy"), format!("Using {}",v.port));
+                }
+                if v.status == Status::Connecting && st.retry_started.is_some() {
+                    let elapsed = st.retry_started.map_or(0, |t| t.elapsed().as_secs());
+                    ui.info("Handshake", format!("Try {}  /  {}s left",st.hello_attempts,st.retry_limit_secs.saturating_sub(elapsed)));
+                    if st.closed_replies > 0 { ui.info("Port unreachable", "Check host and port"); }
+                }
+                if st.punch_sent > 0 {
+                    ui.info("NAT probes", format!("{} out / {} in",st.punch_sent,st.punch_received));
+                }
+                if session.send_errors()>0 { ui.info("UDP send errors",session.send_errors().to_string()); }
+                if st.refused>0 { ui.info("Rejected joins",st.refused.to_string()); }
+                ui.info("Story guard", if !c.roam.enabled { "Off" } else if crate::vicehook::active() { "Leave on detection" } else { "Block known starts" });
+                if ui.button("Disconnect") { actions.push(Action::Leave); }
+                return;
+            }
+            let mut local = i32::from(c.settings.port);
+            if ui.number("Local UDP port", &mut local, 1024, 65535, 1) {
+                actions.push(Action::Set(Set::Port(u16::try_from(local).unwrap_or(DEFAULT_PORT))));
+            }
+            ui.separator();
+            ui.info("NAT punch", "Both enter public addresses");
+            if ui.button("Host with NAT punch") { *begin = Some(Field::PunchFriend); }
+            if ui.button("Join with NAT punch") { *begin = Some(Field::PunchHost); }
+            if c.settings.last_punch && let Some(last) = &c.settings.last_join && ui.button("Retry NAT punch") {
+                actions.push(retry(last.clone(), true));
+            }
+            ui.separator();
+            ui.info("Private pairing", "Requires a coordinator");
+            if ui.button("Host via coordinator") { actions.push(Action::Assisted { host: true }); }
+            if ui.button("Join via coordinator") { actions.push(Action::Assisted { host: false }); }
+            ui.info("Address discovery", "Requires BC_STUN");
+            if ui.button("Host with STUN") { actions.push(Action::Discover); }
+        });
     });
     ui.submenu("Customization", |ui| {
         if ui.button_with("Your name", c.settings.name.clone()) {
@@ -274,6 +371,9 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             if ui.button("Export anonymous report") { actions.push(Action::SafeReport); }
         });
         ui.info("Session", status_short(c));
+        if let Some(reason) = &c.last_disconnect {
+            ui.info("Last disconnect", reason.clone());
+        }
         if let Some(session) = &c.session {
             let stats = session.stats();
             let secs = c.session_started.map_or(0, |t| t.elapsed().as_secs());
@@ -290,6 +390,12 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                     ui.info("Last packet", format!("{} ms ago", p.heard_ago.as_millis()));
                     ui.info("Round trip", stats.rtt_avg_ms.map_or_else(|| "Measuring".to_string(), |v| format!("{v:.0} ms avg")));
                 }
+                ui.info("Route", stats.route.unwrap_or("Direct UDP"));
+                ui.info("State gaps", crate::summary::lost_percent(&stats).map_or_else(|| "Waiting".into(), |p| format!("{p:.1}%")));
+                if let Some(j) = stats.jitter_ms { ui.info("RTT variation", format!("{j:.1} ms")); }
+                ui.info("Timeouts / restarts", format!("{} / {}",stats.timeouts,stats.peer_restarts));
+                ui.info("Recovered links", stats.recoveries.to_string());
+                ui.info("Discovery send errors", (stats.registration_errors + stats.discovery_errors).to_string());
                 ui.info("States received", stats.states.to_string());
                 ui.info("Late / invalid", format!("{} / {}", stats.states_late, stats.states_insane));
                 ui.info("Send errors", session.send_errors().to_string());
@@ -373,7 +479,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         let settings = &c.settings;
         ui.submenu("Settings and controls", |ui| {
             let mut port = i32::from(settings.port);
-            if ui.number("Host on UDP port", &mut port, 1024, 65535, 1) {
+            if ui.number("Local UDP port", &mut port, 1024, 65535, 1) {
                 actions.push(Action::Set(Set::Port(u16::try_from(port).unwrap_or(DEFAULT_PORT))));
             }
             let mut down = settings.down_health;
@@ -461,7 +567,7 @@ pub(crate) fn status_short(c: &Coop) -> String {
         None => "Offline".into(),
         Some(v) => match v.status {
             Status::Waiting if c.held_since.is_some() => "Waiting for partner".into(),
-            Status::Waiting => format!("Hosting  /  UDP {}", v.port),
+            Status::Waiting => "Waiting for friend".into(),
             Status::Connecting if c.held_since.is_some() => "Reconnecting".into(),
             Status::Connecting => "Joining...".into(),
             Status::Connected => if v.hosting { "Connected  /  Host" } else { "Connected  /  Guest" }.into(),
@@ -475,9 +581,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connection_guidance_matches_common_failures() {
+        assert_eq!(connection_tip("the host refused: wrong session code"), "Match the session code");
+        assert_eq!(connection_tip("the host runs v (protocol 8)"), "Use the same mod build");
+        assert_eq!(connection_tip("UDP 30140 busy"), "Change port in Advanced");
+        assert_eq!(connection_tip("No reply"), "Check address and network");
+    }
+
+    #[test]
     fn secrets_and_arbitrary_commands_are_private() {
         assert!(done_is_private(Field::Code));
         assert!(done_is_private(Field::Command));
+    }
+
+    #[test]
+    fn retry_preserves_connection_method() {
+        assert!(matches!(retry("a".into(), true),Action::JoinPunch { .. }));
+        assert!(matches!(retry("a".into(), false),Action::Join { .. }));
     }
 
     #[test]

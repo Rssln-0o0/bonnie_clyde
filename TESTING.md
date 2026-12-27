@@ -24,10 +24,11 @@ It can't check what only a person sees (does it look right?), and it skips ridin
 
 ## 1. Connect (2 min)
 
-- [ ] Host: **Host a session**. On the same network the menu shows **Same network: join** with the address to give your friend.
-- [ ] Guest: **Join an address...** and type it. Both menus say connected within a few seconds.
-- [ ] Over the internet with no port forwarded: **No port forwarding (both at once)**, each typing the other's public IP.
-- [ ] If it fails, the notice says what to try. Write down what it said.
+- [ ] Host selects **Host a session** and opens **Address to share**. Check the matching network row.
+- [ ] Guest selects **Join a friend** and enters the full address. Verify both menus say **Connected**.
+- [ ] Optional manual internet test under **Connect → Advanced**. Select **Host with NAT punch** and **Join with NAT punch** at the same time. Enter the other player's public address.
+- [ ] Test an incorrect code. Verify **Try this** suggests matching the session code and **Last connection error** shows the refusal.
+- [ ] Correct the code, select **Retry last address** for an ordinary join and confirm the old error disappears.
 
 ## 2. Together on foot (3 min)
 

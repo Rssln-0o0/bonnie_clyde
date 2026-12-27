@@ -62,6 +62,8 @@ fn a_guest_joins_and_both_sides_know_each_other() {
     assert_eq!((g.name.as_str(), g.role), ("Hana", Some(Role::Jason)));
     assert!(host.events().contains(&Event::Joined { name: "Gus".into(), role: Some(Role::Lucia) }));
     assert!(guest.events().contains(&Event::Joined { name: "Hana".into(), role: Some(Role::Jason) }));
+    assert!(!guest.stats().recovering);
+    assert_eq!(guest.stats().recoveries, 0);
 }
 
 #[test]
@@ -448,6 +450,7 @@ fn a_punched_host_and_a_guest_on_a_fixed_port_connect() {
     drop(reserved);
     let guest = Session::join_punch(at(host.port()), port, me("Gus", Role::Lucia, ""), quick(), Drive::Thread).unwrap();
     assert_eq!(guest.port(), port);
+    assert_eq!(guest.stats().requested_port, Some(port));
     assert!(until(|| host.view().status == Status::Connected && guest.view().status == Status::Connected));
     assert_eq!(host.view().partner.unwrap().addr.port(), port);
     // The host keeps punching for a while after the join: the guest takes
@@ -466,6 +469,7 @@ fn a_guest_whose_port_is_busy_joins_from_another() {
     let port = taken.local_addr().unwrap().port();
     let guest = Session::join_punch(at(host.port()), port, me("Gus", Role::Lucia, ""), quick(), Drive::Thread).unwrap();
     assert_ne!(guest.port(), port);
+    assert_eq!(guest.stats().requested_port, Some(port));
     assert!(until(|| guest.view().status == Status::Connected));
     let trace = guest.trace();
     assert!(trace.iter().any(|l| l.contains("is busy")), "{trace:?}");
@@ -485,9 +489,13 @@ fn a_guest_that_lost_its_host_keeps_asking_and_gets_back_in() {
     // trying for reconnect_for.
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(guest.view().status, Status::Connecting);
+    assert!(guest.stats().recovering);
+    assert_eq!(guest.stats().timeouts, 1);
     // The host is back: the guest is let in again, as an ordinary join.
     assert!(until_polled(&[&host], || guest.view().status == Status::Connected));
     assert!(guest.events().contains(&Event::Joined { name: "Hana".into(), role: Some(Role::Jason) }));
+    assert!(!guest.stats().recovering);
+    assert_eq!(guest.stats().recoveries, 1);
 }
 
 #[test]
@@ -766,4 +774,58 @@ fn appearance_round_trips_once_both_ways_at_the_packet_limit() {
     assert!(!host.send_style(42, Some(3), &[1; 8]));
     assert!(!host.send_style(42, Some(3), &[0; 4]));
     assert!(!host.send_style(42, Some(3), &[1; 3]));
+}
+
+#[test]
+fn polled_punch_recovers_after_lost_hellos_on_a_custom_port() {
+    let reserved = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    let guest = Session::join_punch(at(port), 0, me("Gus", Role::Lucia, "same"), quick(), Drive::Polled).unwrap();
+    assert!(until_polled(&[&guest], || guest.stats().hello_attempts >= 3));
+    drop(reserved);
+    let host = Session::host_punch(port, me("Hana", Role::Jason, "same"), quick(), Drive::Polled, at(guest.port())).unwrap();
+    assert!(until_polled(&[&host, &guest], || {
+        guest.view().status == Status::Connected && host.view().status == Status::Connected
+            && guest.stats().punch_received > 0 && host.stats().punch_received > 0
+    }), "guest {:?} host {:?}", guest.trace(), host.trace());
+    assert_eq!(host.view().partner.unwrap().addr.port(), guest.port());
+    assert_eq!(guest.events().iter().filter(|e| matches!(e, Event::Joined { .. })).count(), 1);
+}
+
+#[test]
+fn a_probe_does_not_authorize_a_peer_or_replace_the_configured_host() {
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let guest = Session::join_punch(raw.local_addr().unwrap(), 0, me("G", Role::Lucia, "secret"), quick(), Drive::Polled).unwrap();
+    let send = |sock: &std::net::UdpSocket, msg: Msg| sock.send_to(&encode(&msg), at(guest.port())).unwrap();
+    send(&stranger, Msg::Punch);
+    assert!(until_polled(&[&guest], || guest.stats().received > 0));
+    assert_eq!(guest.stats().punch_received, 0);
+    send(&raw, Msg::Punch);
+    assert!(until_polled(&[&guest], || guest.stats().punch_received == 1));
+    assert_eq!(guest.view().status, Status::Connecting);
+    send(&raw, Msg::Welcome { name:"Host".into(), role:None, session:19, version:String::new() });
+    assert!(until_polled(&[&guest], || guest.view().status == Status::Connected));
+    send(&raw, Msg::Reject { reason: "old response".into() });
+    assert!(until_polled(&[&guest], || guest.stats().received >= 4));
+    assert_eq!(guest.view().status, Status::Connected);
+}
+
+#[test]
+fn probes_without_a_welcome_have_a_distinct_timeout() {
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let guest = Session::join_punch(raw.local_addr().unwrap(), 0, me("G", Role::Lucia, ""), quick(), Drive::Polled).unwrap();
+    raw.send_to(&encode(&Msg::Punch), at(guest.port())).unwrap();
+    assert!(until_polled(&[&guest], || matches!(guest.view().status, Status::Closed(_))));
+    assert!(guest.events().iter().any(|e|matches!(e, Event::Failed(why) if why.contains("no welcome"))));
+}
+
+#[test]
+fn oversized_datagram_does_not_close_the_host() {
+    let host = Session::host_on(0, me("Host", Role::Jason, ""), quick(), Drive::Polled).unwrap();
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.send_to(&[0; 2048], at(host.port())).unwrap();
+    assert!(until_polled(&[&host], || host.stats().bad > 0));
+    let guest = Session::join_on(at(host.port()), me("Guest", Role::Lucia, ""), quick(), Drive::Polled).unwrap();
+    assert!(until_polled(&[&host,&guest], || guest.view().status == Status::Connected));
 }

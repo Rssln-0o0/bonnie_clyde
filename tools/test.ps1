@@ -559,7 +559,7 @@ if ($Bot) {
         Write-Host ""
         Write-Host "In the game:" -ForegroundColor Cyan
         Write-Host "  1. Load your save and stand somewhere with people and traffic about."
-        Write-Host "  2. Open F1, go to Connect, choose Join by address and enter 127.0.0.1."
+        Write-Host "  2. Open F1, go to Connect, choose Join a friend and enter 127.0.0.1."
         Write-Host "  3. Get in a car once and out again: the bot uses its model for the crowd's cars."
         Write-Host "  4. Watch the street: $Crowd copies (cars with drivers and people walking) 30-80 m round you, and none of your own."
         Write-Host "  5. Shoot one of the walking copies: the bot's window prints IMPACT, and it falls dead."

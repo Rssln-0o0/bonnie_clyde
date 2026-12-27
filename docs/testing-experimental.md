@@ -9,7 +9,7 @@ A checklist for one session of about 30 to 45 minutes with a real partner. Most 
 1. Install the same build on both PCs: `tools\test.ps1 -Install` (or the release zip). The menu shows the version; both must match.
 2. **Save your story in a slot you don't mind losing.** Some steps below call natives nobody has tried in this game build.
 3. Run **Run the native self-test** from the menu once, ideally sitting in a police car. Note any **NO**.
-4. Connect: one hosts, the other joins (or **No port forwarding** for both at once).
+4. Connect: one hosts, the other joins (or **Connect → Advanced** for manual NAT punch on both PCs).
 
 Press **Home** (VODKA) or **F8** (Larp) the moment something looks wrong, and say what you saw. It marks both logs.
 

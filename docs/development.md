@@ -92,7 +92,7 @@ cargo build --release -p bc_coop_bot
 target\release\bc_coop_bot.exe join
 ```
 
-**The bot hosts and the game joins.** This tests the guest's side: following the host's clock, spawning the host's character, and joining by typed address. Run this first, then pick **Join an address...** in the game menu and type `127.0.0.1`:
+**The bot hosts and the game joins.** This tests the guest's side: following the host's clock, spawning the host's character, and joining by typed address. Run this first, then pick **Connect → Join a friend** in the game menu and type `127.0.0.1`:
 
 ```powershell
 target\release\bc_coop_bot.exe host --role jason --time 21:30

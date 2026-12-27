@@ -15,7 +15,9 @@
   <a href="#credits">Credits</a>
 </p>
 
-One player hosts. The other joins by address. Take Jason and Lucia out for a drive, rob a pawn shop, raid a camp or see how long you can lose the police together. The connection is peer-to-peer over UDP. You don't need a dedicated server.
+One player hosts. The other joins by address. Take Jason and Lucia out for a drive, rob a pawn shop, raid a camp or see how long you can lose the police together. The connection is peer-to-peer over UDP. You don't need a dedicated server for direct play.
+
+**[Play together for the first time](docs/guide.md)** · **[Can't connect? Find your symptom](docs/guide.md#connection-troubleshooting)**
 
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
@@ -71,11 +73,16 @@ To uninstall, close the game and remove the installed mod and any matching optio
 
 ## Play together
 
-1. In **Customization**, set your name and choose Auto, Jason or Lucia. Auto follows your save. The role setting does not switch your actual protagonist. For a first test, use different protagonists.
-2. In **Connect**, both players enable **Free Roam** and enter the same private session code. Leave experimental overrides off.
-3. The host selects **Host a session**. The guest chooses **Join by address**. On the same LAN, use the host's displayed address. On a virtual LAN, use the host's virtual adapter address. The default port is **UDP 30140**.
-4. For a direct internet connection, the host may need UDP forwarding. You can also try **Direct connection (NAT punch)** together. If joining fails, check the address, port, firewall and code on both PCs.
-5. Meet within **250 m**. Open **Diagnostics → World sync** and check the negotiated channels before starting a robbery.
+**Same home?** Use the same home network. **Different homes?** If neither of you has set up the router for the game, try joining the same private Radmin VPN network first. [Step-by-step guide](docs/guide.md#first-game).
+
+1. **Both players** open **Connect**, enable **Free Roam** and set the same private **Session code**. In **Customization**, choose different protagonists for the first test.
+2. **Host** selects **Host a session → Address to share**. Send the full Wi-Fi, Ethernet or Radmin address privately to your friend.
+3. **Friend** selects **Join a friend**, types the address exactly as received and presses Enter. The code goes in **Session code**, not in the address field.
+4. When both menus say **Connected**, meet within **250 m**. Check **Diagnostics → World sync** before starting a robbery.
+
+**Using the v0.2.0 ZIP above?** The guest option is **Join by address...**. Use the host's **LAN address** or read the host's address from Radmin VPN. [See the v0.2.0 instructions](docs/guide.md#playing-on-v020).
+
+**Still waiting?** Check that only one person is hosting and that the address is for the network you both use. [Find your error and what to try next](docs/guide.md#connection-troubleshooting). Newer builds also offer [advanced networking](docs/p2-network.md) for players running a private coordinator.
 
 The shared street stays active until you move beyond 320 m. Map tracking works farther away. On ViceHook the overhead tag shows name, distance and smoothed round-trip ping above the health bar when your partner is visible within 120 m. A missing sample shows as **-- ms**. Larp uses a panel fallback.
 

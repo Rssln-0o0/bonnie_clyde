@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p bc_coop -p bc_coop_bot
+      - run: cargo build --release --locked -p bc_coop -p bc_coop_bot -p coop-net
       - name: Package experimental build
         id: package
         shell: pwsh
@@ -45,11 +45,11 @@ jobs:
           }
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
-          Copy-Item target/release/bc_coop_bot.exe dist/
+          Copy-Item target/release/bc_coop_bot.exe,target/release/bc_pair.exe dist/
           Copy-Item README.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
           Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,ROADMAP.md dist/
           New-Item -ItemType Directory -Path dist/docs | Out-Null
-          Copy-Item docs/appearance-vehicles.md,docs/p*.md dist/docs/
+          Copy-Item docs/appearance-vehicles.md,docs/guide.md,docs/legacy-guide.md,docs/p*.md dist/docs/
           "name=$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:

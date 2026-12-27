@@ -70,6 +70,7 @@ pub(crate) struct Settings {
     pub(crate) code: String,
     pub(crate) port: u16,
     pub(crate) last_join: Option<String>,
+    pub(crate) last_punch: bool,
     pub(crate) world_sync: bool,
     /// As a guest, also follow the host's rain and wind (experimental, off
     /// by default; see `sync.rs`).
@@ -190,7 +191,7 @@ impl Settings {
         match set {
             Set::Port(p) => {
                 self.port = p;
-                format!("you host on UDP port {p} from the next session")
+                format!("Host and NAT punch will use local UDP {p}")
             }
             Set::DownHealth(h) => {
                 self.down_health = h;
@@ -286,6 +287,7 @@ impl Settings {
             role: s.get("role").and_then(Role::parse),
             code: s.get("code").map(coop_net::clean_code).unwrap_or_default(),
             port: s.get_parsed("port").filter(|p| *p != 0).unwrap_or(DEFAULT_PORT),
+            last_punch: s.get_parsed("last_punch").unwrap_or(false),
             last_join: s.get("last_join").map(str::to_owned).filter(|a| !a.is_empty()),
             world_sync: s.get_parsed("world_sync").unwrap_or(true),
             air_sync: s.get_parsed("air_sync").unwrap_or(AIR_SYNC_DEFAULT),
@@ -329,6 +331,7 @@ impl Settings {
         s.set("role", role_word(self.role));
         s.set("code", &self.code);
         s.set("port", self.port);
+        s.set("last_punch", self.last_punch.to_string());
         s.set("last_join", self.last_join.clone().unwrap_or_default());
         s.set("world_sync", self.world_sync);
         s.set("air_sync", self.air_sync);

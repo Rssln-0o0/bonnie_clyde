@@ -14,6 +14,7 @@
 //! F8 (or `mod coop mark <note>`) marks a moment in both players' logs, and
 //! `mod coop dump` writes everything the mod knows into it.
 
+mod adapters;
 mod appearance;
 mod asked;
 mod autotest;
@@ -98,7 +99,7 @@ const QUIET_AFTER: Duration = Duration::from_secs(2);
 /// two minutes before the link gives up.
 fn link() -> (Drive, Timing) {
     if vicehook::active() {
-        (Drive::Polled, Timing { peer_timeout: Duration::from_secs(120), give_up: Duration::from_secs(120), ..Timing::default() })
+        (Drive::Polled, Timing { peer_timeout: Duration::from_secs(120), give_up: Duration::from_secs(35), ..Timing::default() })
     } else {
         (Drive::Thread, Timing::default())
     }
@@ -122,6 +123,10 @@ struct Coop {
     monitor: monitor::Monitor,
     settings: Settings,
     session: Option<Session>,
+    adapters: Option<Vec<(String, std::net::Ipv4Addr)>>,
+    connection_error: Option<String>,
+    last_disconnect: Option<String>,
+    last_network: Option<String>,
     session_started: Option<Instant>,
     partner: Partner,
     world: WorldSync,
@@ -191,6 +196,10 @@ fn new_coop(settings: Settings) -> Coop {
         monitor: monitor::Monitor::default(),
         settings,
         session: None,
+        adapters: None,
+        connection_error: None,
+        last_disconnect: None,
+        last_network: None,
         session_started: None,
         partner: Partner::default(),
         world: WorldSync::default(),
@@ -294,6 +303,8 @@ fn start_session(c: &mut Coop, s: Session) {
     c.last_role_check = None;
     c.latch.interrupt();
     c.perf = Perf::default();
+    c.connection_error = None;
+    c.adapters = None;
     c.session = Some(s);
     c.monitor = monitor::Monitor::default();
     c.counts_at_start = debug::counts();
@@ -310,6 +321,8 @@ fn end_session(m: &Mod, c: &mut Coop, why: &str) {
     asked::clear();
     if let Some(mut s) = c.session.take() {
         drain_trace(&s);
+        c.last_network = Some(report::network_summary(&s.stats(), s.send_errors()));
+        c.last_disconnect = Some(why.to_owned());
         dlog!(Info, "net", "session over ({why}) after {:.0} s; totals: {}", c.session_started.map_or(0.0, |t| t.elapsed().as_secs_f32()), stats_line(&s.stats(), s.send_errors()));
         dlog!(Info, "partner", "stand-in totals: {:?}", c.partner.counts);
         dlog!(Info, "team", "team totals: {:?}", c.team.counts);
@@ -436,7 +449,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
                 menu.tick(m, |ui| build_menu(ui, c, &mut actions, &mut begin));
                 if let Some(field) = begin {
                     let text = match field {
-                        Field::Address => c.settings.last_join.clone().unwrap_or_default(),
+                        Field::Address => String::new(),
                         Field::Name => c.settings.name.clone(),
                         Field::Code => c.settings.code.clone(),
                         Field::Bags | Field::PunchFriend | Field::PunchHost => String::new(),
@@ -467,11 +480,15 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         // Typed commands, addresses and session codes can contain private data.
         // A typed command's whole answer also goes to a notice: the menu's
         // status line shows only its first line.
+        let connection = matches!(action, Action::Assisted { .. } | Action::Discover | Action::Host { .. } | Action::Join { .. } | Action::HostPunch { .. } | Action::JoinPunch { .. });
         let typed = matches!(action, Action::Typed(_));
         let result = match action {
             Action::Typed(words) => parse_command(&words).and_then(|a| run(m, a)),
             a => run(m, a),
         };
+        if connection && let Err(reason) = &result && let Some(c) = coop().as_mut() {
+            c.connection_error = Some(reason.clone());
+        }
         let (text, tone) = match result {
             Ok(t) => (t, Tone::Good),
             Err(t) => (t, Tone::Warn),
@@ -484,7 +501,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
             }
             m.notify(&shown, 10_000);
         }
-        if !typed { dlog!(Info, "menu", "-> {}", text.lines().next().unwrap_or("")); }
+        if !typed && !connection { dlog!(Info, "menu", "-> {}", text.lines().next().unwrap_or("")); }
         menu.status(m, text.lines().next().unwrap_or("").to_owned(), tone);
     }
 }
@@ -696,6 +713,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 }
             }
             Event::Left { name, reason } => {
+                c.last_disconnect = Some(reason.clone());
                 for_features.clear();
                 npc_hits.clear();
                 c.monitor.disconnected(matches!(reason.as_str(), "connection lost" | "reconnected" | "host restarted"));
@@ -777,6 +795,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 for_features.push(e);
             }
             Event::Failed(why) => {
+                c.connection_error = Some(why.clone());
                 dlog!(Warn, "net", "session failed: {why}");
                 m.notify(&format!("co-op: {why}"), 8000);
                 m.log(&format!("co-op: {why}"));
@@ -789,6 +808,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     let view = session.view();
     if let Status::Closed(why) = &view.status {
         let why = why.clone();
+        c.connection_error = Some(why.clone());
         end_session(m, c, &why);
         return;
     }

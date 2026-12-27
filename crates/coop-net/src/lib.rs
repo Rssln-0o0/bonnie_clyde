@@ -11,6 +11,8 @@
 //! states it receives. It is much smaller: two players, no zones, no shared
 //! objects, no resources.
 
+pub mod assist;
+mod stun;
 mod session;
 
 use serde::{Deserialize, Serialize};

@@ -651,7 +651,8 @@ pub(super) fn exercise_menu(rows: &[OwnedRow], root: bool) -> Layout {
     if root {
         assert!(has("Connect") && has("Advanced") && has("ENTER"));
     } else {
-        assert!(has("CONNECT") && has("Host a session") && has("D-PAD"));
+        assert!(has("CONNECT") && has("Host a session") && has("Join a friend") && has("D-PAD"));
+        assert!(!has("Local UDP port") && !has("Host with STUN") && !has("Join via coordinator"));
     }
 
     layout
