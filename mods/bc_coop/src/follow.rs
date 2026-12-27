@@ -291,14 +291,38 @@ fn collect(
     ))
 }
 
-/// This game's script hashes now.
-fn list_threads(m: &Mod) -> Result<Vec<u32>, String> {
+// This script can persist across many minutes of free roam. Only the exact
+// instance seen at session start can carry over. Never change the launch filter.
+const RED_INTRO: u32 = 0x7cb678f2;
+
+#[derive(Default)]
+struct IntroThreads {
+    first: Option<i32>,
+    multiple: bool,
+}
+
+impl IntroThreads {
+    fn record(&mut self, id: i32, hash: u32) {
+        if hash == RED_INTRO && self.first.replace(id).is_some() {
+            self.multiple = true;
+        }
+    }
+
+    fn single(&self) -> Option<i32> {
+        self.first.filter(|&id| id > 0 && !self.multiple)
+    }
+}
+
+fn list_threads(m: &Mod, intro: &mut IntroThreads) -> Result<Vec<u32>, String> {
     nat!(m, SCRIPT_THREAD_ITERATOR_RESET, &Args::new())
         .ok_or("SCRIPT_THREAD_ITERATOR_RESET could not be called")?;
     collect(
         || nat!(m, SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID, &Args::new()).map(|r| r.int()),
-        // An `Any`: the hash is its low 32 bits.
-        |id| nat!(m, _GET_HASH_OF_THREAD, &Args::new().int(id)).map(|r| r.uint()),
+        |id| {
+            let hash = nat!(m, _GET_HASH_OF_THREAD, &Args::new().int(id))?.uint();
+            intro.record(id, hash);
+            Some(hash)
+        },
     )
 }
 
@@ -306,6 +330,7 @@ fn list_threads(m: &Mod) -> Result<Vec<u32>, String> {
 /// the listing keeps making no sense.
 #[derive(Default)]
 struct Lister {
+    carried_intro: Option<i32>,
     last: Option<Instant>,
     /// The first listing has been logged.
     told: bool,
@@ -318,6 +343,23 @@ struct Lister {
 }
 
 impl Lister {
+    fn observe_intro(&mut self, current: Option<i32>, initial: bool) {
+        if initial {
+            self.carried_intro = current;
+            if let Some(id) = current {
+                dlog!(Info, "roam", "billionaireredintro already present at session start, thread {id}");
+            }
+        } else if self.carried_intro.is_some() && current != self.carried_intro {
+            self.carried_intro = None;
+            dlog!(Info, "roam", "initial billionaireredintro thread lost or changed, restoring full guard");
+        }
+    }
+
+    fn carried(&self, hash: u32, catalog: &missions::Catalog) -> bool {
+        hash == RED_INTRO && self.carried_intro.is_some()
+            && catalog.get(hash).is_none_or(|entry| entry.tagged.is_none())
+    }
+
     /// A new listing, when one is due and the listing still works.
     fn list(&mut self, m: &Mod, now: Instant) -> Option<Vec<u32>> {
         if self.off.is_some()
@@ -328,7 +370,10 @@ impl Lister {
             return None;
         }
         self.last = Some(now);
-        match list_threads(m) {
+        let mut intro = IntroThreads::default();
+        let result = list_threads(m, &mut intro);
+        self.observe_intro(result.is_ok().then(|| intro.single()).flatten(), false);
+        match result {
             Ok(list) => {
                 if !self.told {
                     self.told = true;
@@ -566,6 +611,7 @@ pub struct Follow {
     /// unknown scripts show as hex). The log has them either way.
     notices: bool,
     lister: Lister,
+    guarded_script: Option<u32>,
     tracker: Tracker,
     /// Host: the round last sent.
     round: u32,
@@ -628,36 +674,57 @@ fn story_set(catalog: &missions::Catalog) -> BTreeSet<u32> {
 }
 
 impl Follow {
+    pub fn begin_roam(&mut self, m: &Mod) {
+        self.lister.last = None;
+        self.lister.carried_intro = None;
+        if self.lister.off.is_none() {
+            let mut intro = IntroThreads::default();
+            match list_threads(m, &mut intro) {
+                Ok(_) => self.lister.observe_intro(intro.single(), true),
+                Err(why) => dlog!(Warn, "roam", "no initial script snapshot: {why}"),
+            }
+        }
+    }
+
     pub fn release_roam_guard(&self) {
         strict().blocked = None;
     }
 
-    /// Return a reason to leave co-op, never terminate the game's scripts.
-    pub fn free_roam_step(&mut self, m: &Mod, scene: bool) -> Option<String> {
+    /// No result between scans. Never close the connection or kill a script.
+    pub fn free_roam_step(&mut self, m: &Mod, scene: bool) -> Option<crate::roam::Guard> {
+        use crate::roam::Guard;
         let now = Instant::now();
         let first = strict().blocked.is_none();
         if first {
             self.catalog.load(&m.data_dir());
             self.want_filter = true;
             self.register(m);
+            self.lister.last = None;
         }
-        self.log_refusals();
+        if self.log_refusals() {
+            m.notify("Story missions are unsupported in co-op. Mission start blocked.", 8000);
+        }
         let mine = self.lister.list(m, now);
         if first || mine.is_some() {
             let blocked = story_set(&self.catalog);
             strict().blocked = Some(blocked);
         }
         if self.lister.off.is_some() {
-            return Some("mission monitoring unavailable".into());
+            return Some(Guard::Unavailable);
         }
         let mine = mine?;
         self.learn(m, scene, Some(&mine), now);
         let s = strict();
         let running = mine.iter().copied().find(|h| {
             s.blocked.as_ref().is_some_and(|b| b.contains(h)) && !s.allowed.contains(h)
+                && !self.lister.carried(*h, &self.catalog)
         });
         drop(s);
-        running.map(|h| format!("story script {} is running", self.catalog.label(h)))
+        if let Some(h) = running && self.guarded_script != Some(h) {
+            dlog!(Info, "roam", "sync paused for story script {}", self.catalog.label(h));
+        }
+        self.guarded_script = running;
+        Some(if running.is_some() { Guard::Story } else { Guard::Clear })
     }
 
     /// Feeds this game's listing (and whether a cutscene or fade is on) to
@@ -971,8 +1038,9 @@ impl Follow {
     }
 
     /// Logs the strict-mode refusals since the last step.
-    fn log_refusals(&self) {
+    fn log_refusals(&self) -> bool {
         let refused = std::mem::take(&mut strict().refused);
+        let any = !refused.is_empty();
         for h in refused {
             dlog!(
                 Info,
@@ -980,6 +1048,7 @@ impl Follow {
                 "session script filter refused {h:#010x}"
             );
         }
+        any
     }
 
     /// Registers the script-start filter once strict mode is asked for.
@@ -1318,6 +1387,40 @@ mod tests {
         t.compare(&[1, 5], &[1, 5], t0);
         assert!(t.compare(&[1, 5], &[1], t0 + STEADY_FOR * 3).is_empty());
         assert!(t.known().contains(&5));
+    }
+
+    #[test]
+    fn existing_intro_survives_join_but_new_story_threads_still_end_roam() {
+        let mut catalog = missions::Catalog::default();
+        let blocked = story_set(&catalog);
+        let mut lister = Lister::default();
+        assert!(blocked.contains(&RED_INTRO));
+        lister.observe_intro(Some(42), true);
+        for _ in 0..194 {
+            lister.observe_intro(Some(42), false);
+            assert!(lister.carried(RED_INTRO, &catalog));
+        }
+        assert!(!lister.carried(0x09c642ee, &catalog));
+        catalog.tag(RED_INTRO, Kind::Mission, None);
+        assert!(!lister.carried(RED_INTRO, &catalog));
+    }
+
+    #[test]
+    fn intro_cannot_acquire_or_regain_an_exception_mid_session() {
+        let catalog = missions::Catalog::default();
+        for (initial, next) in [(None, Some(42)), (Some(42), None), (Some(42), Some(43))] {
+            let mut lister = Lister::default();
+            lister.observe_intro(initial, true);
+            lister.observe_intro(next, false);
+            lister.observe_intro(Some(42), false);
+            assert!(!lister.carried(RED_INTRO, &catalog));
+        }
+        let mut threads = IntroThreads::default();
+        threads.record(7, 0x09c642ee);
+        threads.record(42, RED_INTRO);
+        assert_eq!(threads.single(), Some(42));
+        threads.record(43, RED_INTRO);
+        assert_eq!(threads.single(), None);
     }
 
     #[test]

@@ -399,6 +399,17 @@ impl Team {
         self.boarding = None;
     }
 
+    /// Preserve receipt IDs, but never count money earned during a story hold.
+    pub fn pause_sync(&mut self, m: &Mod, me: Option<Guid>) {
+        let mut ledger = std::mem::take(&mut self.loot);
+        ledger.update(None);
+        if let Some(player) = me { ledger.rebase(player, None); }
+        let broken = self.money_broken;
+        self.reset(m, me);
+        self.money_broken = broken;
+        self.loot = ledger;
+    }
+
     /// Everything back as it was (the session ended).
     pub fn reset(&mut self, m: &Mod, me: Option<Guid>) {
         if let (Life::Down { hold, .. }, Some(me)) = (self.life, me) {

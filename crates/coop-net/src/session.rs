@@ -1718,7 +1718,13 @@ impl Link {
             let refuse = if protocol != PROTOCOL {
                 Some(version_refusal(&s.me.version, &version, protocol))
             } else if clean_code(&code) != s.me.code {
-                Some("wrong session code".to_owned())
+                Some(if s.me.code.is_empty() {
+                    "wrong session code (host has codes off)"
+                } else if clean_code(&code).is_empty() {
+                    "wrong session code (host requires a code)"
+                } else {
+                    "wrong session code"
+                }.to_owned())
             } else if s.partner.as_ref().is_some_and(|p| p.addr != from && p.last_heard.elapsed() < self.timing.rejoin_after) {
                 Some("this session already has two players".to_owned())
             } else {

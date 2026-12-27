@@ -22,11 +22,13 @@ One player hosts. The other joins by address. Take Jason and Lucia out for a dri
 Bonnie & Clyde continues **[Wanted Together (gta6coop)](https://github.com/TalonEye/gta6coop) by TalonEye**. Our focus is cooperative free roam. Story missions are outside the scope of this project.
 
 > [!WARNING]
-> **v0.2.5 uses protocol 10.** Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
+> **v0.2.6 uses protocol 10.** Both PCs need the same build. Expect desync, crashes and possible persistent changes to money or world objects. Back up both saves and use separate test saves. Play only with someone you trust.
 
-## v0.2.5 · Connectivity and recovery
+## v0.2.6 · Free Roam stability hotfix
 
-**[Download v0.2.5](https://github.com/Rssln-0o0/bonnie_clyde/releases/download/latest/bonnie-clyde-v0.2.5.zip)** · [Release notes](RELEASE.md) · [Connection checklist](RELEASE.md#connectivity-checklist)
+**[Published releases](https://github.com/Rssln-0o0/bonnie_clyde/releases/latest)** · [Release notes](RELEASE.md) · [Connection checklist](RELEASE.md#connectivity-checklist)
+
+**Before connecting, both players must turn on Free Roam in Connect.** Check this after each game launch. If only one of you enables it, the session can connect while one player remains invisible. Disconnect, match the setting and reconnect. Keep **Advanced > Synchronization > Partner replica** on.
 
 Choose **Host a session** or **Join a friend**. Hosts can share the address for their network. Failed joins now give a next step, and you can export diagnostics after disconnecting. Manual NAT punch, optional address discovery and private pairing are under **Connect → Advanced**. No public pairing service is included.
 
@@ -36,7 +38,7 @@ Open it with **F1** on VODKA, **F7** on Larp, or **right shoulder + D-pad left**
 
 ## Appearance and personal cars
 
-Both players need the same **0.2.5** archive. Protocol 9 clients, including 0.1.1, cannot join.
+Both players need the same **0.2.6** archive. Protocol 9 clients, including 0.1.1, cannot join.
 
 For outfit and vehicle customization sync, use ViceHook 0.31.0 on both PCs. In Free Roam, both players must enable **Advanced → Experimental features → Sync outfits & vehicle parts**. This saved option starts off. Keep **Partner replica** enabled, plus **Partner vehicles** for vehicle parts. The mod tries to mirror Jason and Lucia’s wearable items and the driver’s compatible paint, wheels and other installed parts. Hair depends on what the game reports. Tattoos and some clothing details may differ between players.
 
@@ -46,7 +48,7 @@ Vehicle identity, early plate copying and short parking retention are part of th
 
 With no session and the menu closed, the mod listens for shortcuts and skips normal game-state sampling. Explicit tests and post-session cleanup can still run. A newly attached controller may take up to half a second to register.
 
-See the [0.2.5 release notes](RELEASE.md) for changes and limitations. Please compare the same route with the plugin disabled and enabled before hosting.
+See the [0.2.6 release notes](RELEASE.md) for changes and limitations. Please compare the same route with the plugin disabled and enabled before hosting.
 
 ## What to try
 
@@ -61,7 +63,7 @@ See the [0.2.5 release notes](RELEASE.md) for changes and limitations. Please co
 
 ## Installation
 
-Use the **same archive on both PCs**, including the build identifier. Choose **bonnie-clyde-v0.2.5.zip** in [release assets](https://github.com/Rssln-0o0/bonnie_clyde/releases/latest). The automatically generated source archives do not contain the mod.
+Use the **same archive on both PCs**, including the build identifier. Choose **bonnie-clyde-v0.2.6.zip** in [release assets](https://github.com/Rssln-0o0/bonnie_clyde/releases/latest). The automatically generated source archives do not contain the mod.
 
 1. Close the game. Back up your save and any existing `bc_coop` installation, including its settings.
 2. Install the mod for your runner using the table below. Use only one location.
@@ -88,14 +90,14 @@ To uninstall, close the game and remove the installed mod and any matching optio
 
 **Using the older v0.2.0 ZIP?** The guest option is **Join by address...**. Use the host's **LAN address** or read the host's address from Radmin VPN. [See the v0.2.0 instructions](docs/guide.md#playing-on-v020).
 
-**Still waiting?** Check that only one person is hosting and that the address is for the network you both use. [Find your error and what to try next](docs/guide.md#connection-troubleshooting). v0.2.5 also offers [advanced networking](docs/p2-network.md) for players running a private coordinator.
+**Still waiting?** Check that only one person is hosting and that the address is for the network you both use. [Find your error and what to try next](docs/guide.md#connection-troubleshooting). v0.2.6 also offers [advanced networking](docs/p2-network.md) for players running a private coordinator.
 
 The shared street stays active until you move beyond 320 m. Map tracking works farther away. On ViceHook the overhead tag shows name, distance and smoothed round-trip ping above the health bar when your partner is visible within 120 m. A missing sample shows as **-- ms**. Larp uses a panel fallback.
 
 Your partner can use the game’s car door and seat animation when entering a nearby, slow vehicle. A confirmed seat can still snap into place when joining late, moving away quickly or recovering from a failed animation. Use matching builds on both PCs.
 
 > [!IMPORTANT]
-> The story guard covers known mission scripts only. On VODKA, detection can end the co-op session after a mission starts. Avoid story triggers. Never rely on the guard to protect a save.
+> The story guard covers known mission scripts only. Both players stay connected when a known mission pauses sync. Return to Free Roam to resume. Avoid story triggers. Never rely on the guard to protect a save.
 
 ### Synchronization and recovery
 
@@ -136,7 +138,7 @@ ViceHook logs are normally under `VODKA\mods\bc_coop\logs\`. With VISE check `VO
 
 ## Next release · 0.3.0
 
-We will use v0.2.5 reports to prioritize failed joins, crashes and recovery. We are exploring invitations while retaining manual connections. See the [0.3.0 roadmap](ROADMAP.md).
+We will use v0.2.6 reports to prioritize failed joins, crashes and recovery. We are exploring invitations while retaining manual connections. See the [0.3.0 roadmap](ROADMAP.md).
 
 ## Development
 

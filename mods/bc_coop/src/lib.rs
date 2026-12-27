@@ -298,7 +298,10 @@ fn version() -> String {
     format!("{}+{}", env!("CARGO_PKG_VERSION"), env!("COOP_BUILD_UNIX"))
 }
 
-fn start_session(c: &mut Coop, s: Session) {
+fn start_session(m: &Mod, c: &mut Coop, s: Session) {
+    if c.roam.enabled {
+        c.features.follow.begin_roam(m);
+    }
     c.last_send = None;
     c.last_role_check = None;
     c.latch.interrupt();
@@ -679,6 +682,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.partner_name.clone_from(&partner_name);
     }
     // Events for the features, handed over once the frame is known.
+    let mut team_events = Vec::new();
     let mut npc_hits = Vec::new();
     let mut for_features = Vec::new();
     for event in session.events() {
@@ -716,6 +720,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 c.last_disconnect = Some(reason.clone());
                 for_features.clear();
                 npc_hits.clear();
+                team_events.clear();
                 c.monitor.disconnected(matches!(reason.as_str(), "connection lost" | "reconnected" | "host restarted"));
                 c.last_replay = None;
                 c.quiet_since = None;
@@ -745,16 +750,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 }
             }
             Event::NpcHit { attacker, amount, snapshot } => npc_hits.push((attacker, amount, snapshot)),
-            Event::Hit { amount, weapon } => {
-                if c.roam.allows(roam::WEAPONS) && c.roam.allows(roam::PLAYER) {
-                    c.team.on_hit(m, me, rules, amount, weapon, &partner_name);
-                }
-            }
-            Event::Revived => {
-                c.roam.invalidate_hits();
-                c.team.on_revived(m, me, &partner_name);
-            }
-            Event::Payout { amount } => c.team.on_payout(m, me, rules, amount, &partner_name),
+            e @ (Event::Hit { .. } | Event::Revived | Event::Payout { .. }) => team_events.push(e),
             Event::RoleChanged { name, role } => {
                 dlog!(Info, "net", "{name} now plays {role:?}");
                 m.notify(&format!("co-op: {name} now plays {}", role.map_or("someone else", Role::name)), 5000);
@@ -856,18 +852,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.rules_seen = Some(rules);
     }
 
-    if sent_now
-        && let Some(state) = &c.me_state
-        && let Some(seq) = session.send_state(state)
-    {
-        if !view.hosting && !local_scene && !state.dead && !state.has(flags::DOWNED | flags::SPECTATING) {
-            c.roam.note_sent(seq);
-        }
-        dlog!(Trace, "send", "state #{seq}: {}", describe_me(state));
-    }
-
     let partner = view.partner.as_ref();
-
+    let was_paused = c.roam.paused();
     if c.roam.enabled {
         let before = (c.roam.phase, c.roam.channels);
         let was_guarded = c.roam.guard_story;
@@ -878,18 +864,86 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 c.features.follow.release_roam_guard();
             }
         }
-        if c.roam.guard_story && let Some(why) = c.features.follow.free_roam_step(m, local_scene) {
-            m.notify(&format!("Free Roam ended: {why}"), 9000);
-            end_session(m, c, &why);
-            return;
-        }
+        let scan = if c.roam.guard_story { c.features.follow.free_roam_step(m, local_scene) } else { None };
+        c.roam.check_guard(scan, partner.and_then(|p| p.state.as_ref()));
         // Only the guest applies replicas. Preserve the host's stream so
         // crossing the boundary does not wait for a fresh world broadcast.
         let local = if view.hosting || c.roam.sharing_nearby() { c.roam.channels } else { 0 };
         c.features.set_roam(Some(local));
         if before != (c.roam.phase, c.roam.channels) {
             dlog!(Info, "roam", "{} (channels {})", c.roam.phase.label(), c.roam.channels);
-            m.notify(c.roam.phase.label(), 4000);
+            if c.roam.paused() {
+                let alert = match c.roam.local_guard {
+                    roam::Guard::Unavailable => "Mission monitor failed here. Sync paused. Restart your game.",
+                    _ if c.roam.phase == roam::Phase::MonitorHold =>
+                        "Partner's mission monitor failed. Sync paused until they restart.",
+                    _ => "Story missions are unsupported. Still connected. Return to Free Roam to resume sync.",
+                };
+                m.notify(alert, 10000);
+            } else if was_paused {
+                m.notify("Mission guard cleared. Free Roam can resume.", 5000);
+                c.roam.resync = true;
+            } else {
+                m.notify(c.roam.phase.label(), 4000);
+            }
+        }
+    }
+
+    // Keep snapshots and the transport alive. Never echo a peer's hold.
+    if sent_now
+        && let Some(state) = &c.me_state
+    {
+        let mut held;
+        let state = if c.roam.local_guard == roam::Guard::Clear {
+            state
+        } else {
+            held = state.clone();
+            c.roam.local_guard.signal(&mut held);
+            &held
+        };
+        if let Some(seq) = session.send_state(state) {
+            if !view.hosting && !local_scene && !state.dead && !state.has(flags::DOWNED | flags::SPECTATING) {
+                c.roam.note_sent(seq);
+            }
+            dlog!(Trace, "send", "state #{seq}: {}", describe_me(state));
+        }
+    }
+
+    if c.roam.paused() {
+        if !was_paused {
+            c.world.release(m);
+            c.partner.remove(m, me);
+            c.team.pause_sync(m, me);
+            c.field.abandon(m);
+            for f in c.features.all() {
+                if !matches!(f.name(), "follow" | "story" | "mission" | "savesync" | "companion") {
+                    f.reset(m, me);
+                }
+            }
+            c.hud.clear(m);
+        }
+        c.press_interact = false;
+        c.auto_events.clear();
+        c.last_replay = partner.and_then(|p| p.state_seq);
+        c.latch.interrupt();
+        snapshot(m, c, partner);
+        return;
+    }
+
+    // Evaluate the guard before applying any events received on this frame.
+    for event in team_events {
+        match event {
+            Event::Hit { amount, weapon } => {
+                if c.roam.allows(roam::WEAPONS) && c.roam.allows(roam::PLAYER) {
+                    c.team.on_hit(m, me, rules, amount, weapon, &partner_name);
+                }
+            }
+            Event::Revived => {
+                c.roam.invalidate_hits();
+                c.team.on_revived(m, me, &partner_name);
+            }
+            Event::Payout { amount } => c.team.on_payout(m, me, rules, amount, &partner_name),
+            _ => unreachable!(),
         }
     }
 

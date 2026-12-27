@@ -196,7 +196,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 None => Session::discover(c.settings.port, me, timing, drive, &servers),
             }.map_err(|e| format!("Cannot start network discovery: {e}"))?;
             let port = session.port();
-            start_session(c, session);
+            start_session(m, c, session);
             Ok(format!("Discovery active on UDP {port}. See Connect for status."))
         }
         Action::Suppressor(mode) => {
@@ -228,7 +228,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             })?;
             let port = s.port();
             dlog!(Info, "net", "hosting on UDP port {port} as {} ({:?}), session code {}", c.settings.name, c.role, if c.settings.code.is_empty() { "none" } else { "set" });
-            start_session(c, s);
+            start_session(m, c, s);
             Ok("Waiting for your friend. Open Address to share.".into())
         }
         Action::Join { address, code } => {
@@ -249,7 +249,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 format!("can't open a UDP socket: {e}")
             })?;
             dlog!(Info, "net", "joining {addr} ({address:?}) as {} ({:?}) from local UDP port {}", c.settings.name, c.role, s.port());
-            start_session(c, s);
+            start_session(m, c, s);
             Ok("Joining your friend...".into())
         }
         Action::HostPunch { friend } => {
@@ -264,7 +264,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 bind_message(c.settings.port, &e)
             })?;
             dlog!(Info, "net", "hosting on UDP port {} with hole punching towards the friend (address kept out of the log)", s.port());
-            start_session(c, s);
+            start_session(m, c, s);
             Ok(format!("NAT punch active. Friend joins your public IPv4 on UDP {}.", c.settings.port))
         }
         Action::JoinPunch { address } => {
@@ -283,7 +283,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             })?;
             let local = s.port();
             dlog!(Info, "net", "joining with hole punching from local UDP port {}", s.port());
-            start_session(c, s);
+            start_session(m, c, s);
             if local != c.settings.port {
                 Ok(format!("UDP {} busy. Using {local}. Host should punch your IP:{local}.", c.settings.port))
             } else {

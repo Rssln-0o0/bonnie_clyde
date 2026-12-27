@@ -124,7 +124,9 @@ pub(crate) fn done_is_private(f: Field) -> bool {
 }
 
 fn connection_tip(reason: &str) -> &'static str {
-    if reason.contains("wrong session code") { "Match the session code" }
+    if reason.contains("host has codes off") { "Clear your session code" }
+    else if reason.contains("host requires a code") { "Enter the host's code" }
+    else if reason.contains("wrong session code") { "Same code or both Off" }
     else if reason.contains("protocol") { "Use the same mod build" }
     else if reason.contains("two players") { "Ask the host to free a spot" }
     else if reason.contains("busy") || reason.contains("denied") { "Change port in Advanced" }
@@ -251,7 +253,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 }
                 if session.send_errors()>0 { ui.info("UDP send errors",session.send_errors().to_string()); }
                 if st.refused>0 { ui.info("Rejected joins",st.refused.to_string()); }
-                ui.info("Story guard", if !c.roam.enabled { "Off" } else if crate::vicehook::active() { "Leave on detection" } else { "Block known starts" });
+                ui.info("Story guard", if !c.roam.enabled { "Off" } else if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" } else { "Block known starts" });
                 if ui.button("Disconnect") { actions.push(Action::Leave); }
                 return;
             }
@@ -406,7 +408,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 if c.roam.enabled {
                     ui.info("Free Roam", c.roam.phase.label());
                     ui.info("Story guard", if !c.roam.guard_story { "Inactive" }
-                        else if crate::vicehook::active() { "Leave on detection" }
+                        else if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" }
                         else { "Block known starts" });
                     let channels = if c.roam.sharing_nearby() { c.roam.channels } else { 0 };
                     ui.info("Objects and pickups", on_off(channels & crate::roam::PROPS != 0));
@@ -582,7 +584,9 @@ mod tests {
 
     #[test]
     fn connection_guidance_matches_common_failures() {
-        assert_eq!(connection_tip("the host refused: wrong session code"), "Match the session code");
+        assert_eq!(connection_tip("wrong session code (host has codes off)"), "Clear your session code");
+        assert_eq!(connection_tip("wrong session code (host requires a code)"), "Enter the host's code");
+        assert_eq!(connection_tip("the host refused: wrong session code"), "Same code or both Off");
         assert_eq!(connection_tip("the host runs v (protocol 8)"), "Use the same mod build");
         assert_eq!(connection_tip("UDP 30140 busy"), "Change port in Advanced");
         assert_eq!(connection_tip("No reply"), "Check address and network");

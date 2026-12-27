@@ -32,9 +32,11 @@ With shared wanted enabled, the partner HUD shows host stars. The guest no longe
 
 The guard waits for a connected peer advertising Free Roam. It stays active across distance changes and loading screens until disconnect or explicit mode mismatch. The mod leaves map markers alone. The guard cannot switch off individual interaction prompts on VODKA.
 
-The Larp callback refuses a selected set of campaign scripts on either PC. VODKA cannot intercept starts. If a monitored script runs on either runner, that PC leaves co-op without terminating the game script. A failed script monitor also ends the local session. The other PC may remain in its hosting or reconnect screen.
+Larp can block selected story starts and alert the player. VODKA cannot intercept starts. If either player runs a monitored script, v0.2.6 warns both players and pauses gameplay sync while keeping the connection open. Return to free roam on both PCs. A clear scan allows sync to resume. If monitoring fails permanently, restart the affected game. Temporary replicas and object history can reset during the pause.
 
-The initial list covers catalogued mission names beginning with intro, airportheist, bankheist, billionaire, finalchapter or finalecontinue. Manual mission tags add to the list. Ambient tags and explicit follow exceptions take precedence over the built-in list. Heuristic guesses never trigger a shutdown. Unlisted missions can still start. This needs review against live script logs.
+A single existing `billionaireredintro` thread at session start is exempt while its ID stays unchanged. A replacement, duplicate, failed listing or explicit mission tag removes that protection against false alarms.
+
+The initial list covers catalogued mission names beginning with intro, airportheist, bankheist, billionaire, finalchapter or finalecontinue. Manual mission tags add to the list. Ambient tags and explicit follow exceptions take precedence over the built-in list. Heuristic guesses never pause sync. Unlisted missions can still start. This needs review against live script logs.
 
 ## One validation pass after the project build
 

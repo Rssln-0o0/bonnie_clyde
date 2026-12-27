@@ -1,4 +1,4 @@
-# Play Bonnie & Clyde v0.2.5 with a friend
+# Play Bonnie & Clyde v0.2.6 with a friend
 
 **One person hosts. The other joins.** If you play in different homes and neither of you has set up your router for the game, try Radmin VPN together first. If you already share a home network, skip the VPN.
 
@@ -53,13 +53,16 @@ Start with the symptom that matches your screen. Try one change at a time.
 | No Radmin address appears | Check that both friends are online in the same Radmin network. Choose **Address to share → Refresh addresses**. | Read the host's address directly in Radmin. If you started Radmin after the game, restart the session with Radmin already connected. |
 | Joining counts down, then fails or says no reply | Check that the host is still waiting. Compare every digit with the host's current address. If it changed, enter it again instead of retrying the old one. | On the same network, leave guest Wi-Fi and check the game is allowed through the host's firewall on the trusted network. In different homes, try the Radmin steps above. |
 | It says unreachable | Ask the host to start hosting again and resend the full address. Check the number after the colon. | Swap who hosts and use the new host's address. If only one direction works, report which PC could host. |
+| Host has codes off | The guest supplied a code. Agree on a private code together and have the host restart the session with it set. | If you intended to play without a code, clear the guest’s **Session code** and retry. |
+| Host requires a code | Enter the host’s code under **Connect → Session code**. | Check capitalization and retry. |
 | Wrong session code | The host answered. Check spelling and capitalization on both PCs. | Disconnect, clear the old code completely on both PCs, set the same new code, then host again. |
 | Different protocol or build | Compare the ZIP filenames, including any build suffix. | Close both games and reinstall from the same archive. Check that there is only one copy of the plugin on each PC. |
 | Session full | Only two players can connect. Ask the previous guest to leave. | Have the host disconnect and start a fresh session. |
 | Port busy or denied | Close any extra copy of the game or test bot and try hosting again. | In v0.2.5, the host can change **Connect → Advanced → Local UDP port** before hosting. Send the updated address including the new number. |
 | Connected but no partner or shared traffic | Check that both players enabled Free Roam. Meet within 250 metres and check **Diagnostics → World sync**. | Open **Diagnostics → Recovery and feedback** and try **Refresh partner on foot** or **Resync nearby world** if available. |
 | A player disappears while loading | Let the game finish loading. Give the connection time to recover. | If the session ends, check that the host is still waiting. Retry the last address only if it hasn't changed. |
-| The session ends near a mission | Move both players away from story triggers. On VODKA the story guard can end a session. | Load a free-roam save on both PCs and try again away from the mission. |
+| Story warning and sync paused | Both players should return to free roam. Wait for a clear script scan. | If it persists, compare both logs for `sync paused for story script` and confirm both PCs have v0.2.6. |
+| Mission monitor offline | The affected player should restart the game and load a free-roam save. | If it happens again, save both logs and check the runner and hook versions. |
 | The host's game closes when a friend joins | Save both logs before another attempt. Record whether either player saw **Connected**. | Compare game, runner and mod builds. Remove other multiplayer plugins for the test. If it repeats, stop and report the crash. Changing network settings alone may not help. |
 
 In v0.2.5, open **Connect → Last connection error** for the full message. **Try this** gives a short suggestion. For players managing their own router or coordinator, see [advanced network setup](p2-network.md).

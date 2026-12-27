@@ -184,6 +184,21 @@ fn an_impossible_payout_from_a_bad_peer_is_dropped() {
 }
 
 #[test]
+fn code_mismatch_identifies_which_side_has_codes_off() {
+    for (ours, theirs, reason) in [
+        ("", "private-value", "host has codes off"),
+        ("private-value", "", "host requires a code"),
+    ] {
+        let (host, guest) = pair(ours, theirs);
+        assert!(until(|| matches!(guest.view().status, Status::Closed(_))));
+        let Status::Closed(why) = guest.view().status else { unreachable!() };
+        assert!(why.contains(reason), "{why}");
+        assert!(!why.contains("private-value"));
+        assert_eq!(host.view().status, Status::Waiting);
+    }
+}
+
+#[test]
 fn a_wrong_code_is_refused() {
     let (host, guest) = pair("right", "wrong");
     assert!(until(|| matches!(guest.view().status, Status::Closed(_))));

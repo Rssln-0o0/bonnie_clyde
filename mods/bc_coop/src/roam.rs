@@ -16,6 +16,40 @@ pub const STREET: u16 = 256;
 pub const POLICE: u16 = 512;
 pub const PAYMENTS: u16 = 1024;
 pub const APPEARANCE: u16 = 2048;
+// Status travels in the existing snapshot. Only advertise a local hold:
+// echoing the remote bit would prevent both players from ever resuming.
+const STORY: u16 = 1 << 14;
+const MONITOR: u16 = 1 << 15;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    #[default]
+    Clear,
+    Story,
+    Unavailable,
+}
+
+impl Guard {
+    pub fn signal(self, state: &mut PlayerState) {
+        let bit = match self {
+            Self::Clear => return,
+            Self::Story => STORY,
+            Self::Unavailable => MONITOR,
+        };
+        state.roam = ENABLED | bit;
+        state.scene = true;
+        state.loot = None;
+        state.shots = 0;
+        state.quiet_shots = 0;
+    }
+
+    fn read(mask: u16) -> Self {
+        if mask & MONITOR != 0 { Self::Unavailable }
+        else if mask & STORY != 0 { Self::Story }
+        else { Self::Clear }
+    }
+}
+
 pub const OPTIONS: &[(&str, u16)] = &[
     ("Partner replica", PLAYER), ("Weapons", WEAPONS), ("Partner vehicles", CARS),
     ("Street traffic and NPCs", STREET), ("Shared pursuit", POLICE),
@@ -28,6 +62,8 @@ const FRESH: Duration = Duration::from_secs(3);
 pub enum Phase {
     #[default]
     Waiting,
+    StoryHold,
+    MonitorHold,
     Mismatch,
     Stale,
     Separate,
@@ -39,6 +75,8 @@ impl Phase {
     pub fn label(self) -> &'static str {
         match self {
             Self::Waiting => "Waiting for both players",
+            Self::StoryHold => "Story unsupported. Sync paused. Return to Free Roam.",
+            Self::MonitorHold => "Mission monitor offline. Sync paused. Restart the affected game.",
             Self::Mismatch => "Partner needs Free Roam enabled on the same build",
             Self::Stale => "Partner update delayed. Local world restored",
             Self::Separate => "Separate streets. Move within 250 m to share",
@@ -64,6 +102,8 @@ pub struct Roam {
     live: std::collections::VecDeque<(u32, std::time::Instant)>,
     // Keep the guard through loading screens and distance changes.
     pub guard_story: bool,
+    pub local_guard: Guard,
+    remote_guard: Guard,
 }
 
 impl Roam {
@@ -124,6 +164,30 @@ impl Roam {
         }
     }
 
+    pub fn paused(&self) -> bool {
+        matches!(self.phase, Phase::StoryHold | Phase::MonitorHold)
+    }
+
+    // None means the scan was not due or failed transiently. Only an actual
+    // clear result may release a hold. Keep remote holds across missing states.
+    pub fn check_guard(&mut self, scan: Option<Guard>, peer: Option<&PlayerState>) {
+        if !self.guard_story {
+            self.local_guard = Guard::Clear;
+            self.remote_guard = Guard::Clear;
+            return;
+        }
+        if let Some(value) = scan { self.local_guard = value; }
+        if let Some(state) = peer { self.remote_guard = Guard::read(state.roam); }
+        self.phase = match (self.local_guard, self.remote_guard) {
+            (Guard::Unavailable, _) | (_, Guard::Unavailable) => Phase::MonitorHold,
+            (Guard::Story, _) | (_, Guard::Story) => Phase::StoryHold,
+            _ => return,
+        };
+        self.channels = 0;
+        self.area.update(None);
+        self.invalidate_hits();
+    }
+
     pub fn combat(&self) -> bool {
         self.sharing_nearby() && self.channels & COMBAT != 0
     }
@@ -162,6 +226,54 @@ impl Roam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_keeps_both_players_paused_between_scans_without_echoing() {
+        let mut a = Roam { enabled: true, ..Default::default() };
+        let mut b = Roam { enabled: true, ..Default::default() };
+        let live = PlayerState { roam: ENABLED | COMBAT, ..Default::default() };
+        let tick = |r: &mut Roam, scan, peer: &PlayerState| {
+            r.update(Some(&live), Some(peer), Some(Duration::ZERO));
+            r.check_guard(scan, Some(peer));
+        };
+        tick(&mut a, Some(Guard::Story), &live);
+        let mut wire = live.clone();
+        a.local_guard.signal(&mut wire);
+        assert!(wire.scene);
+        tick(&mut b, Some(Guard::Clear), &wire);
+        assert!(a.paused() && b.paused() && !a.combat() && !b.combat());
+        assert_eq!(b.local_guard, Guard::Clear);
+        tick(&mut a, None, &live);
+        assert!(a.paused());
+        tick(&mut a, Some(Guard::Clear), &live);
+        tick(&mut b, None, &live);
+        assert!(a.combat() && b.combat());
+        tick(&mut b, Some(Guard::Unavailable), &live);
+        tick(&mut b, None, &live);
+        assert_eq!(b.phase, Phase::MonitorHold);
+        b.reset();
+        assert!(!b.paused() && b.local_guard == Guard::Clear);
+    }
+
+    #[test]
+    fn simultaneous_story_holds_require_both_clear_and_survive_missing_packets() {
+        let mut r = Roam { enabled: true, ..Default::default() };
+        let live = PlayerState { roam: ENABLED | PLAYER, ..Default::default() };
+        let mut remote = live.clone();
+        Guard::Story.signal(&mut remote);
+        r.update(Some(&live), Some(&remote), Some(Duration::ZERO));
+        r.check_guard(Some(Guard::Story), Some(&remote));
+        r.update(Some(&live), None, None);
+        r.check_guard(Some(Guard::Clear), None);
+        assert!(r.paused());
+        Guard::Unavailable.signal(&mut remote);
+        r.update(Some(&live), Some(&remote), Some(Duration::ZERO));
+        r.check_guard(None, Some(&remote));
+        assert_eq!(r.phase, Phase::MonitorHold);
+        r.update(Some(&live), Some(&live), Some(Duration::ZERO));
+        r.check_guard(None, Some(&live));
+        assert!(r.allows(PLAYER) && !r.paused());
+    }
 
     #[test]
     fn hits_require_a_recent_live_snapshot_and_two_capable_peers() {
