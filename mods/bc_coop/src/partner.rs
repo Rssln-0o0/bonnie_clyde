@@ -108,7 +108,7 @@ pub const PREDICT_MAX_S: f32 = 0.5;
 pub const SAMPLE_DELAY_S: f32 = 0.025;
 /// How far ahead (s) the stand-in aims along the player's velocity.
 const LEAD_S: f32 = 1.2;
-const MAX_LEAD_M: f32 = 4.0;
+const MAX_LEAD_M: f32 = 2.5;
 /// Above this horizontal speed the player counts as moving (m/s).
 const MOVING_MPS: f32 = 0.35;
 /// Standing, further than this from the spot: walk to it (m).
@@ -395,6 +395,18 @@ pub fn model_for(m: &Mod, s: &PlayerState, role: Option<Role>) -> u64 {
     if s.model != 0 && world::model_valid(m, s.model) == Some(true) { s.model } else { fallback }
 }
 
+fn unique_spawn(candidates: impl Iterator<Item = Guid>, before: &[Guid], exclude: Option<Guid>) -> Option<Guid> {
+    let mut new = candidates.filter(|g| Some(*g) != exclude && !before.contains(g));
+    let first = new.next()?;
+    new.next().is_none().then_some(first)
+}
+
+/// Never choose between two possible spawn results based only on proximity.
+fn find_spawn(m: &Mod, at: Vector3, model: u64, before: &[Guid], exclude: Option<Guid>, cars: bool) -> Option<Guid> {
+    let list = world::spawn_area(m, at, FIND_RADIUS, cars)?;
+    unique_spawn(list.into_iter().filter(|g| world::model_of(m, *g) == Some(model)), before, exclude)
+}
+
 fn changed_car(model: u64, instance: u32, next: &Vehicle) -> bool {
     model != next.model || instance != next.instance
 }
@@ -413,6 +425,15 @@ enum Slot {
 }
 
 impl Slot {
+    // A queued request has no trustworthy handle until it resolves.
+    fn verified(&self, m: &Mod) -> Option<Guid> {
+        let (g, model) = match *self {
+            Self::Have { guid, model } | Self::Asked { made: Some(guid), model, .. } => (guid, model),
+            _ => return None,
+        };
+        (g.is_some() && world::exists(m, g) && world::model_of(m, g) == Some(model)).then_some(g)
+    }
+
     fn describe(&self) -> String {
         match self {
             Slot::Empty => "none".into(),
@@ -457,6 +478,8 @@ pub struct Counts {
     pub adopted: u64,
     /// Times the stand-in was held through a dropped link.
     pub holds: u64,
+    pub repairs: u64,
+    pub retained: u64,
 }
 
 /// The copy's details as last put on it.
@@ -472,7 +495,85 @@ fn body_due(want: Option<f32>, applied: Option<f32>) -> bool {
     want.is_some_and(|b| applied.is_none_or(|was| (was - b).abs() > 0.02))
 }
 
+
+/// A loading transition needs two distinct good network samples. Replaying
+/// the last sample at render rate must never count as recovery.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    #[default]
+    Open,
+    Loading,
+    Interrupted,
+    Settling(u32),
+}
+
+impl Gate {
+    fn advance(self, loading: bool, gap: bool, fresh: Option<u32>) -> Self {
+        if loading { return Self::Loading; }
+        if gap { return Self::Interrupted; }
+        match (self, fresh) {
+            (Self::Open, _) => Self::Open,
+            (Self::Settling(first), Some(seq)) if coop_net::newer(seq, first) => Self::Open,
+            (Self::Settling(_), Some(_)) => self,
+            (_, Some(seq)) => Self::Settling(seq),
+            (_, None) => Self::Interrupted,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Lifecycle {
+    gate: Gate,
+    far: bool,
+    interior: Option<(Instant, Guid, bool)>,
+    last_check: Option<Instant>,
+    next_lookup: Option<Instant>,
+    seq: Option<u32>,
+    change: Option<(u64, u32)>,
+    reunited: bool,
+    lost_at: Option<Instant>,
+    retries: u32,
+}
+
+impl Lifecycle {
+    fn distance(&mut self, metres: f32) {
+        let was_far = self.far;
+        self.far = metres > if was_far { 350.0 } else { 450.0 };
+        self.reunited |= was_far && !self.far;
+    }
+
+    fn confirm_change(&mut self, model: u64) -> bool {
+        let Some(seq) = self.seq else { return false };
+        if self.change.is_some_and(|(wanted, first)| wanted == model && coop_net::newer(seq, first)) {
+            self.change = None;
+            return true;
+        }
+        self.change = Some((model, seq));
+        false
+    }
+
+    fn lookup_due(&mut self, now: Instant) -> bool {
+        if self.next_lookup.is_some_and(|at| now < at) { return false; }
+        self.next_lookup = Some(now + Duration::from_millis(100));
+        true
+    }
+
+    fn lost(&mut self, now: Instant) {
+        self.retries = if self.lost_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(10)) {
+            (self.retries + 1).min(4)
+        } else { 0 };
+        self.lost_at = Some(now);
+    }
+
+    fn cooling(&self, now: Instant) -> bool {
+        self.lost_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250 << self.retries))
+    }
+}
+
+
 pub struct Partner {
+    stream: Lifecycle,
+    before_peds: Vec<Guid>,
     /// Half the round trip to the partner (s): with a state's age since it
     /// arrived, how old it really is.
     one_way_s: f32,
@@ -514,6 +615,7 @@ pub struct Partner {
     driving_on: Option<Guid>,
     /// Their previous flags, for the moment a jump or climb starts.
     prev_flags: u16,
+    motion: FootMotion,
     /// No go-to orders until then (mid-jump).
     airborne_until: Option<Instant>,
     /// The weapon in the stand-in's hand, and the one being put there.
@@ -564,6 +666,8 @@ pub struct Partner {
 impl Default for Partner {
     fn default() -> Self {
         Partner {
+            stream: Lifecycle::default(),
+            before_peds: Vec::new(),
             one_way_s: 0.0,
             ped: Slot::Empty,
             car: Slot::Empty,
@@ -588,6 +692,7 @@ impl Default for Partner {
             has_brain: false,
             driving_on: None,
             prev_flags: 0,
+            motion: FootMotion::default(),
             airborne_until: None,
             weapon_shown: 0,
             equipping: None,
@@ -615,6 +720,184 @@ impl Default for Partner {
 }
 
 impl Partner {
+
+    pub fn interior_loading(&mut self, m: &Mod, player: Guid) -> bool {
+        if let Some((at, who, loading)) = self.stream.interior
+            && who == player && at.elapsed() < Duration::from_millis(250) {
+            return loading;
+        }
+        let loading = world::interior_loading(m, player);
+        self.stream.interior = Some((Instant::now(), player, loading));
+        loading
+    }
+
+    pub fn prepare(&mut self, loading: bool, gap: bool, fresh: Option<u32>, distance: Option<f32>) -> bool {
+        let old = self.stream.gate;
+        let gate = old.advance(loading, gap, fresh);
+        if gate != old {
+            dlog!(Info, "partner", "stream {old:?} -> {gate:?}");
+            self.stream.change = None;
+            self.stream.gate = gate;
+            if gate == Gate::Open {
+                self.stream.reunited = true;
+                self.stream.next_lookup = None;
+                // A loading screen must not consume an outstanding spawn's search window.
+                for slot in [&mut self.ped, &mut self.car] {
+                    if let Slot::Asked { since, .. } = slot { *since = Instant::now(); }
+                }
+            }
+        }
+        if fresh.is_none() { self.stream.change = None; }
+        self.stream.seq = fresh;
+        if gate == Gate::Open && let Some(d) = distance {
+            self.stream.distance(d);
+        }
+        gate != Gate::Open
+    }
+
+    pub fn take_reunion(&mut self) -> bool {
+        std::mem::take(&mut self.stream.reunited)
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.held || self.stream.gate != Gate::Open
+    }
+
+    /// A local protagonist switch can change which handle is player-controlled.
+    /// Relinquish it without touching the entity.
+    pub fn protect_player(&mut self, local: Guid) -> bool {
+        if self.ped() != Some(local) { return false; }
+        self.forget_ped();
+        self.stream.change = None;
+        self.stream.lost(Instant::now());
+        self.last_seat_try = None;
+        self.driving_on = None;
+        true
+    }
+
+    pub fn boarding(&self) -> bool {
+        self.boarding.is_some()
+    }
+
+    pub fn pending(&self) -> bool {
+        matches!(self.ped, Slot::Asked { .. }) || self.stream.change.is_some()
+    }
+
+    pub fn lifecycle(&self) -> &'static str {
+        match self.stream.gate {
+            Gate::Loading => "Loading",
+            Gate::Interrupted => "Waiting for updates",
+            Gate::Settling(_) => "Confirming recovery",
+            Gate::Open if self.held => "Suspended",
+            Gate::Open if self.stream.change.is_some() => "Checking model",
+            Gate::Open if self.stream.far && self.ped().is_none() => "Tracking at distance",
+            Gate::Open => match self.ped {
+                Slot::Empty if self.stream.cooling(Instant::now()) => "Respawn cooldown",
+                Slot::Empty => "Waiting for spawn",
+                Slot::Asked { .. } => "Spawning",
+                Slot::Failed { .. } => "Waiting to retry",
+                Slot::Have { .. } if self.shown_dead => "Awaiting revival",
+                Slot::Have { .. } if self.hidden => "Hidden",
+                Slot::Have { .. } if self.boarding.is_some() => "Boarding",
+                Slot::Have { .. } => "Active",
+            },
+        }
+    }
+
+    pub fn car_status(&self) -> &'static str {
+        if self.riding_mine || self.driving_mine { return "Shared vehicle"; }
+        match self.car {
+            Slot::Empty => "None",
+            Slot::Asked { .. } => "Spawning",
+            Slot::Failed { .. } => "Waiting to retry",
+            Slot::Have { .. } if self.held => "Suspended",
+            Slot::Have { .. } if self.parked => "Parked",
+            Slot::Have { .. } => "Active",
+        }
+    }
+
+    /// Never reset the car, the negotiated role, or crash fallback flags
+    /// when just the pedestrian needs repair.
+    pub fn refresh_ped(&mut self, m: &Mod, me: Option<Guid>) {
+        self.release_ped(m, me);
+        self.stream.change = None;
+        self.stream.lost(Instant::now());
+        self.counts.repairs += 1;
+    }
+
+    fn release_ped(&mut self, m: &Mod, me: Option<Guid>) {
+        if let Some(guid) = self.ped.verified(m)
+            && Some(guid) != me && !self.before_peds.contains(&guid) {
+            world::delete(m, guid, false);
+            self.counts.deletes += 1;
+        }
+        self.before_peds.clear();
+        self.forget_ped();
+        self.driving_on = None;
+        self.last_seat_try = None;
+        self.created = false;
+        self.has_brain = false;
+    }
+
+    // Reconcile the existing copy through drive() on its next update. Never
+    // delete, unseat or spawn anything in response to a manual vehicle request.
+    pub(crate) fn refresh_vehicle(&mut self, m: &Mod, me: Guid, v: &Vehicle) -> bool {
+        if self.parked || self.driving_mine || self.riding_mine || self.claimed.is_some()
+            || self.boarding() || self.pending() || self.suspended() || self.left_at.is_some()
+            || !Self::refreshable_driver(v, self.copy_instance) { return false; }
+        let Slot::Have { guid: car, model } = self.car else { return false };
+        let Some(ped) = self.ped.verified(m).filter(|p| *p != me) else { return false };
+        if model != v.model || self.car.verified(m) != Some(car) || self.before_cars.contains(&car)
+            || world::vehicle_of(m, me) == Some(car) || !world::vacant_except(m, car, Some(ped))
+            || !world::velocity(m, car).is_some_and(|s| s.x.hypot(s.y).hypot(s.z) <= 0.5)
+        { return false; }
+        self.looks = None;
+        self.plate_attempt = false;
+        self.last_seat_try = None;
+        self.driving_on = None;
+        true
+    }
+
+    fn refreshable_driver(v: &Vehicle, instance: u32) -> bool {
+        v.instance != 0 && v.instance == instance && v.seat == -1 && !v.entering
+            && v.vel[0].hypot(v.vel[1]).hypot(v.vel[2]) <= 0.5
+    }
+
+    fn forget_car(&mut self) {
+        self.car = Slot::Empty;
+        self.before_cars.clear();
+        self.plate_attempt = false;
+        self.parked = false;
+        self.looks = None;
+        self.boarding = None;
+        self.last_seat_try = None;
+        self.driving_on = None;
+        self.left_at = None;
+    }
+
+    fn release_car(&mut self, m: &Mod, me: Option<Guid>, replica: Option<Guid>) {
+        if let Some(car) = self.car.verified(m) && !self.before_cars.contains(&car) {
+            let replica = replica.filter(|g| Some(*g) != me);
+            let occupied = me.is_none() || me.and_then(|p| world::vehicle_of(m, p)) == Some(car)
+                || !world::vacant_except(m, car, replica);
+            if let Some(ped) = replica { ped_out(m, ped, car); }
+            if occupied {
+                world::set_exclusive_driver(m, car, Guid::NONE);
+                world::set_invincible(m, car, false);
+                if self.held { world::freeze(m, car, false); }
+                if self.hidden {
+                    world::set_visible(m, car, true);
+                    world::set_collision(m, car, true);
+                }
+                self.counts.retained += 1;
+            } else {
+                world::delete(m, car, true);
+                self.counts.deletes += 1;
+            }
+        }
+        self.forget_car();
+    }
+
     /// The link's round trip, for how old their states really are.
     pub fn set_round_trip(&mut self, rtt_ms: Option<f32>) {
         self.one_way_s = rtt_ms.map_or(0.0, |ms| (ms / 2000.0).clamp(0.0, 0.3));
@@ -640,9 +923,12 @@ impl Partner {
         let (Some(s), Some(age)) = (state, age) else { return };
         // Where they are now, not where they were when the state left: moved
         // on along their velocity by its real age.
-        let ahead = predicted(s, (age.as_secs_f32() + self.one_way_s + SAMPLE_DELAY_S).min(PREDICT_MAX_S));
+        let mut ahead = predicted(s, (age.as_secs_f32() + self.one_way_s + SAMPLE_DELAY_S).min(PREDICT_MAX_S));
+        self.motion.filter(&mut ahead, Instant::now(), local_scene || self.held || age > STALE);
         let s = &ahead;
         if self.held {
+            // A loading screen can invalidate handles while replication is on hold.
+            self.forget_vanished(m);
             if age > STALE {
                 // Still nothing new: everything waits where it is (`GONE`
                 // does not apply; lib removes the stand-in when it gives up).
@@ -650,6 +936,8 @@ impl Partner {
                 return;
             }
             self.resume(m, age);
+        } else if age <= GONE {
+            self.forget_vanished(m);
         }
         if age > GONE {
             // Usually a loading screen: under ViceHook their game sends
@@ -662,7 +950,6 @@ impl Partner {
             }
             return;
         }
-        self.forget_vanished(m);
         let hide = s.scene || local_scene || self.stand_aside;
         if !self.ped_ready(m, me, s, role) {
             return;
@@ -754,27 +1041,10 @@ impl Partner {
 
     /// Deletes the stand-in, and its car unless this player sits in it.
     pub fn remove(&mut self, m: &Mod, me: Option<Guid>) {
+        let replica = self.ped.verified(m);
+        self.release_car(m, me, replica);
+        self.release_ped(m, me);
         let counts = std::mem::take(&mut self.counts);
-        if let Slot::Have { guid, .. } = self.ped {
-            dlog!(Info, "partner", "deleting the stand-in {guid}");
-            world::delete(m, guid, false);
-        }
-        if let Slot::Have { guid, .. } = self.car {
-            if me.and_then(|p| world::vehicle_of(m, p)) == Some(guid) {
-                dlog!(Info, "partner", "you sit in the copy of their car {guid}: it stays, yours now");
-                world::set_exclusive_driver(m, guid, Guid::NONE);
-                world::set_invincible(m, guid, false);
-                if self.held {
-                    world::freeze(m, guid, false);
-                }
-            } else {
-                dlog!(Info, "partner", "deleting the car copy {guid}");
-                world::delete(m, guid, true);
-            }
-        }
-        if self.held {
-            dlog!(Info, "partner", "the stand-in held through the dropped link is gone now");
-        }
         clear_clone_mark(self.clone_marked.take());
         if self.create_marked.take().is_some() {
             let _ = std::fs::remove_file(crate::vicehook::data_folder().join(CREATE_MARK));
@@ -826,7 +1096,7 @@ impl Partner {
             dlog!(
                 Info,
                 "partner",
-                "the link dropped: holding the stand-in {ped} where it is ({}), frozen and unhurt, until they are back",
+                "updates interrupted: holding the stand-in {ped} where it is ({}), frozen and unhurt, until they are back",
                 match (seated, in_mine) {
                     (Some(c), Some(mine)) if c == mine => "seated in your car, which is not frozen",
                     (Some(_), _) => "seated in the copy of their car",
@@ -848,6 +1118,20 @@ impl Partner {
         self.claimed = None;
     }
 
+    /// Keep the existing handles while connected but temporarily without a sample.
+    pub fn suspend(&mut self, m: &Mod, me: Option<Guid>, local_scene: bool, remote_scene: bool) {
+        if self.ped().is_some() || self.car().is_some() {
+            if !self.held || self.hidden != (local_scene || remote_scene) {
+                self.forget_vanished(m);
+            }
+            self.hold(m);
+            if let Some(ped) = self.ped() {
+                self.set_hidden(m, ped, local_scene || remote_scene, remote_scene, local_scene);
+            }
+            self.adopt_while_held(m, me);
+        }
+    }
+
     /// A fresh state after a hold: everything unfrozen, back to normal.
     fn resume(&mut self, m: &Mod, age: Duration) {
         self.held = false;
@@ -865,7 +1149,7 @@ impl Partner {
         }
         self.looks = None;
         dlog!(Info, "partner", "they are back (state {:.2} s old): the stand-in carries on", age.as_secs_f32());
-        m.log("partner: back after the dropped link");
+        m.log("partner: resumed after interrupted updates");
     }
 
     /// Held, and this player took the wheel of the frozen copy of their car:
@@ -889,17 +1173,18 @@ impl Partner {
         world::set_invincible(m, car, false);
         // Their stand-in was the only one allowed at the wheel.
         world::set_exclusive_driver(m, car, Guid::NONE);
+        if self.hidden {
+            world::set_visible(m, car, true);
+            world::set_collision(m, car, true);
+        }
         self.counts.adopted += 1;
-        self.car = Slot::Empty;
-        self.parked = false;
-        self.looks = None;
-        self.last_seat_try = None;
+        self.forget_car();
     }
 
     /// One line on the stand-in, for the once-a-second snapshot: what it is,
     /// where, and how far from where their game says they are.
     pub fn describe(&self, m: &Mod, s: Option<&PlayerState>) -> String {
-        let mut out = format!("ped {}", self.ped.describe());
+        let mut out = format!("{} / ped {}", self.lifecycle(), self.ped.describe());
         if let Slot::Have { guid, .. } = self.ped
             && let Some(at) = world::coords(m, guid)
         {
@@ -956,20 +1241,24 @@ impl Partner {
     /// The game can remove entities on its own (a mission clean-up, a
     /// loading screen): forget those.
     fn forget_vanished(&mut self, m: &Mod) {
-        if let Slot::Have { guid, .. } = self.ped
-            && !world::exists(m, guid)
-        {
-            dlog!(Warn, "partner", "the stand-in {guid} is gone: the game removed it (a mission clean-up or loading screen?). Spawning another");
+        let now = Instant::now();
+        let audit = self.held || self.stream.last_check.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(500));
+        if audit { self.stream.last_check = Some(now); }
+        let gone = |guid, model| !world::exists(m, guid)
+            || (audit && world::model_of(m, guid).is_some_and(|current| current != 0 && current != model));
+        if let Slot::Have { guid, model } = self.ped && gone(guid, model) {
+            dlog!(Warn, "partner", "lost stand-in {guid}, dropping stale handle");
             self.counts.vanished += 1;
+            self.stream.lost(now);
             self.forget_ped();
+            self.driving_on = None;
+            self.last_seat_try = None;
         }
-        if let Slot::Have { guid, .. } = self.car
-            && !world::exists(m, guid)
-        {
-            dlog!(Warn, "partner", "the car copy {guid} is gone: the game removed it");
+        if let Slot::Have { guid, model } = self.car && gone(guid, model) {
+            dlog!(Warn, "partner", "lost vehicle {guid}, dropping stale handle");
             self.counts.vanished += 1;
-            self.car = Slot::Empty;
-            self.looks = None;
+            self.stream.lost(now);
+            self.forget_car();
         }
     }
 
@@ -1020,6 +1309,8 @@ impl Partner {
         self.vulnerable = None;
         self.original_group = None;
         self.airborne_until = None;
+        self.prev_flags = 0;
+        self.motion = FootMotion::default();
         self.last_kneel = None;
     }
 
@@ -1037,18 +1328,23 @@ impl Partner {
         let model = model_for(m, s, role);
         let at = v3(s.pos);
         match self.ped {
-            Slot::Have { model: have, .. } if have == model => return true,
+            Slot::Have { model: have, .. } if have == model => {
+                self.stream.change = None;
+                return true;
+            }
             Slot::Have { guid, model: have } => {
-                // They switched character: a new stand-in of the new model.
+                // Ignore one-frame fallback models and repeated render ticks.
+                if self.stream.far || !self.stream.confirm_change(model) { return false; }
                 dlog!(Info, "partner", "their model changed {have:016x} -> {model:016x}: replacing the stand-in {guid}");
-                world::delete(m, guid, false);
-                self.counts.deletes += 1;
-                self.forget_ped();
+                self.release_ped(m, me);
+                self.stream.lost(Instant::now());
+                return false;
             }
             Slot::Failed { since } if since.elapsed() < RETRY_AFTER => return false,
             _ => {}
         }
-        let not: Vec<Guid> = me.into_iter().collect();
+        if !matches!(self.ped, Slot::Asked { .. })
+            && (self.stream.seq.is_none() || self.stream.far || self.stream.cooling(Instant::now())) { return false; }
         match self.ped {
             Slot::Empty | Slot::Failed { .. } => {
                 // The first stand-in waits a few seconds after the join, so
@@ -1103,7 +1399,13 @@ impl Partner {
                 }
                 let mine = same.filter(|_| !self.no_clone).and_then(|p| world::coords(m, p).map(|c| (p, c)));
                 let spot = mine.map_or(at, |(_, c)| c);
-                let before = world::closest_ped_of(m, spot, FIND_RADIUS, model, &not);
+                let Some(baseline) = world::spawn_area(m, spot, FIND_RADIUS + 2.0, false) else {
+                    self.stream.lost(Instant::now());
+                    return false;
+                };
+                self.before_peds = baseline;
+                self.before_peds.extend(me);
+                let before = self.before_peds.iter().copied().find(|g| Some(*g) != me && world::model_of(m, *g) == Some(model));
                 if let Some(b) = before {
                     dlog!(Info, "partner", "a ped of the same model ({b}) is already at the spot (the story's own Jason/Lucia?): it will not be taken for the stand-in");
                 }
@@ -1118,6 +1420,11 @@ impl Partner {
                         Spawned::Refused => {
                             dlog!(Warn, "partner", "the game refused CLONE_PED: spawning a plain {model:016x}, which may be invisible since you play the same character");
                             self.no_clone = true;
+                            let Some(baseline) = world::spawn_area(m, at, FIND_RADIUS + 2.0, false) else {
+                                self.stream.lost(Instant::now());
+                                return false;
+                            };
+                            self.before_peds.extend(baseline);
                             (world::request_ped(m, model, at, s.heading), at, false)
                         }
                         got => {
@@ -1142,14 +1449,12 @@ impl Partner {
                 false
             }
             Slot::Asked { model: asked, at: asked_at, since, before, made, clone } => {
-                if asked != model {
-                    dlog!(Info, "partner", "their model changed while spawning ({asked:016x} -> {model:016x}): asking again");
-                    self.ped = Slot::Empty;
-                    return false;
-                }
-                let mut not = not;
-                not.extend(before);
-                if let Some(guid) = made.or_else(|| world::closest_ped_of(m, asked_at, FIND_RADIUS, asked, &not)) {
+                // Resolve the outstanding request before considering a second spawn.
+                if made.is_none() && !self.stream.lookup_due(Instant::now()) { return false; }
+                let found = made.or_else(|| find_spawn(m, asked_at, asked, &self.before_peds, me, false));
+                if let Some(guid) = found.filter(|g| Some(*g) != me && Some(*g) != before
+                    && !self.before_peds.contains(g) && world::exists(m, *g) && world::model_of(m, *g) == Some(asked)) {
+                    self.before_peds.clear();
                     world::make_obedient(m, guid);
                     // Their game decides whether they live: ours keeps the
                     // stand-in from dying here and drifting out of step
@@ -1157,6 +1462,7 @@ impl Partner {
                     world::set_invincible(m, guid, true);
                     self.forget_ped();
                     self.ped = Slot::Have { guid, model: asked };
+                    self.stream.change = None;
                     // A ped spawnPed made has no inventory: a weapon put in
                     // its hand crashes the game (a read of 0 at
                     // larp-image+0x558f29b: fresh Jason/Lucia, and a street
@@ -1174,7 +1480,7 @@ impl Partner {
                     let off = world::coords(m, guid).map_or(-1.0, |p| world::flat_distance(p, asked_at));
                     dlog!(Info, "partner", "stand-in {asked:016x} is here{}: {guid}, {off:.2} m from the spot, after {:.2} s", if clone { " (a copy of you)" } else { "" }, since.elapsed().as_secs_f32());
                     m.log(&format!("partner: stand-in {asked:016x} is here"));
-                    return true;
+                    return asked == model;
                 }
                 if since.elapsed() > FIND_FOR && self.created {
                     dlog!(Warn, "partner", "the game's CREATE_PED stand-in did not turn up within {} s: spawnPed from now on", FIND_FOR.as_secs());
@@ -1215,8 +1521,11 @@ impl Partner {
         }
         if self.shown_dead || world::is_dead(m, ped) {
             dlog!(Info, "partner", "they are alive{}: a fresh stand-in", if self.shown_dead { " again" } else { " but the stand-in died here" });
-            world::delete(m, ped, false);
-            self.counts.deletes += 1;
+            if self.ped.verified(m) == Some(ped) {
+                world::delete(m, ped, false);
+                self.counts.deletes += 1;
+            }
+            self.stream.lost(Instant::now());
             self.forget_ped();
             return true;
         }
@@ -1306,7 +1615,8 @@ impl Partner {
         }
         world::set_visible(m, ped, !hide);
         world::set_collision(m, ped, !hide);
-        if let Slot::Have { guid, .. } = self.car {
+        if let Slot::Have { guid, .. } = self.car
+            && (!hide || world::vacant_except(m, guid, Some(ped))) {
             world::set_visible(m, guid, !hide);
             world::set_collision(m, guid, !hide);
         }
@@ -1437,20 +1747,25 @@ impl Partner {
         }
         // The moment a jump or climb starts.
         let started = |flag: u16| s.has(flag) && self.prev_flags & flag == 0;
-        if !matches!(order, Order::Snap { .. }) {
-            if started(flags::CLIMBING) && world::climb(m, ped) {
+        let now = Instant::now();
+        let crossing = protected_crossing(at, s, self.airborne_until.is_some_and(|t| now < t));
+        if !matches!(order, Order::Snap { .. }) || crossing {
+            if started(flags::CLIMBING) && world::flat_distance(at, v3(s.pos)) <= 2.5 && world::climb(m, ped) {
                 self.counts.climbs += 1;
-                self.airborne_until = Some(Instant::now() + AIRBORNE);
+                self.last_order = None;
+                self.airborne_until = Some(now + Duration::from_millis(2200));
                 dlog!(Debug, "partner", "they climb: so does the stand-in");
                 return;
             }
-            if started(flags::JUMPING) && world::jump(m, ped) {
+            if !s.has(flags::CLIMBING) && started(flags::JUMPING) && world::jump(m, ped) {
                 self.counts.jumps += 1;
                 self.airborne_until = Some(Instant::now() + AIRBORNE);
                 dlog!(Debug, "partner", "they jump: so does the stand-in");
                 return;
             }
-            if self.airborne_until.is_some_and(|t| Instant::now() < t) {
+            if self.airborne_until.is_some_and(|t| now < t)
+                && (s.has(flags::CLIMBING | flags::JUMPING | flags::FALLING)
+                    || self.prev_flags & (flags::CLIMBING | flags::JUMPING | flags::FALLING) != 0) {
                 return;
             }
         }
@@ -1526,7 +1841,7 @@ impl Partner {
             match shared {
                 Shared::Ride | Shared::Drive => {
                     if self.boarding_wait(m, ped, car, v) { return; }
-                    self.share(m, ped, car, shared == Shared::Drive, v.seat);
+                    self.share(m, me, ped, car, shared == Shared::Drive, v.seat);
                     if self.seat(m, ped, car, v.seat) && shared == Shared::Drive {
                         self.car_looks(m, car, v);
                         self.follow(m, car, v);
@@ -1540,7 +1855,7 @@ impl Partner {
                         (Instant::now(), false)
                     });
                     if since.elapsed() < CLAIM_GRACE {
-                        self.drop_copy(m, ped);
+                        self.drop_copy(m, me, ped);
                         // Meanwhile beside this player, as the swap will have it.
                         if world::vehicle_of(m, ped) != Some(car)
                             && let Some(seat) = world::free_passenger_seat(m, car).and_then(|s| i8::try_from(s).ok())
@@ -1574,9 +1889,13 @@ impl Partner {
         let car = match self.car {
             Slot::Have { guid, .. } => guid,
             Slot::Empty | Slot::Failed { .. } => {
+                if self.stream.seq.is_none() || self.stream.far || self.stream.cooling(Instant::now()) { return; }
                 if world::load_model(m, v.model) {
-                    if !world::room_to_list() { return; }
-                    self.before_cars = world::listed_near(m, at, FIND_RADIUS + 2.0, true);
+                    let Some(baseline) = world::spawn_area(m, at, FIND_RADIUS + 2.0, true) else {
+                        self.stream.lost(Instant::now());
+                        return;
+                    };
+                    self.before_cars = baseline;
                     let before = self.before_cars.iter().copied().find(|g| world::model_of(m, *g) == Some(v.model));
                     self.copy_instance = v.instance;
                     self.plate_attempt = false;
@@ -1603,8 +1922,11 @@ impl Partner {
                 return;
             }
             Slot::Asked { model, at: asked_at, since, before, made, .. } => {
-                let found = made.or_else(|| world::closest_vehicle_of(m, asked_at, FIND_RADIUS, model, &self.before_cars));
-                match found.filter(|g| Some(*g) != before && Some(*g) != my_car && world::ped_in_seat(m, *g, -1).is_none()) {
+                if made.is_none() && !self.stream.lookup_due(Instant::now()) { return; }
+                let found = made.or_else(|| find_spawn(m, asked_at, model, &self.before_cars, my_car, true));
+                match found.filter(|g| Some(*g) != before && Some(*g) != my_car
+                    && !self.before_cars.contains(g) && world::model_of(m, *g) == Some(model)
+                    && world::vacant_except(m, *g, None)) {
                     Some(guid) => {
                         self.before_cars.clear();
                         self.car = Slot::Have { guid, model };
@@ -1692,7 +2014,7 @@ impl Partner {
 
     /// They sit in `car`, this player's: at its wheel (`driving`) or beside.
     /// Notes the change, and no copy of theirs is kept on top of it.
-    fn share(&mut self, m: &Mod, ped: Guid, car: Guid, driving: bool, seat: i8) {
+    fn share(&mut self, m: &Mod, me: Option<Guid>, ped: Guid, car: Guid, driving: bool, seat: i8) {
         if !self.riding_mine && !self.driving_mine {
             self.counts.rides += 1;
             m.log("partner: riding together");
@@ -1708,30 +2030,22 @@ impl Partner {
         self.riding_mine = !driving;
         self.driving_mine = driving;
         self.ride_car = Some(car);
-        self.drop_copy(m, ped);
+        self.drop_copy(m, me, ped);
     }
 
-    /// The copy of their car, deleted: they sit in a car of this player's.
-    fn drop_copy(&mut self, m: &Mod, ped: Guid) {
-        match self.car {
-            Slot::Have { guid, .. } => {
-                dlog!(Info, "partner", "deleting the copy of their car {guid}: they are in yours");
-                world::delete(m, ped_out(m, ped, guid), true);
-                self.counts.deletes += 1;
-                self.car = Slot::Empty;
-                self.looks = None;
+    fn drop_copy(&mut self, m: &Mod, me: Option<Guid>, ped: Guid) {
+        if matches!(self.car, Slot::Empty) { return; }
+        if let Slot::Asked { model, at, made: None, since, .. } = self.car {
+            if !self.stream.lookup_due(Instant::now()) { return; }
+            // Do not abandon a queued car simply because the sender stepped out.
+            if let Some(guid) = find_spawn(m, at, model, &self.before_cars, me.and_then(|g| world::vehicle_of(m, g)), true)
+                && world::vacant_except(m, guid, None) {
+                self.car = Slot::Have { guid, model };
+            } else if since.elapsed() < FIND_FOR {
+                return;
             }
-            Slot::Asked { made, .. } => {
-                // A copy asked for a moment ago: not wanted after all.
-                if let Some(g) = made {
-                    dlog!(Info, "partner", "deleting the copy of their car {g} that was on its way: they are in yours");
-                    world::delete(m, g, true);
-                    self.counts.deletes += 1;
-                }
-                self.car = Slot::Empty;
-            }
-            _ => {}
         }
+        self.release_car(m, me, Some(ped));
     }
 
     /// Entry is a visual cue. Do not move the car or force a seat while
@@ -1849,17 +2163,8 @@ impl Partner {
     /// The copy of their car is no longer theirs: deleted, unless this
     /// player sits in it (then it stays, theirs to drive on).
     fn let_go_of_car(&mut self, m: &Mod, me: Option<Guid>, ped: Guid, car: Guid) {
-        if me.and_then(|p| world::vehicle_of(m, p)) == Some(car) {
-            dlog!(Info, "partner", "you are still in the copy of their car {car}: it stays here for you");
-            ped_out(m, ped, car);
-            world::set_exclusive_driver(m, car, Guid::NONE);
-            world::set_invincible(m, car, false);
-        } else {
-            world::delete(m, ped_out(m, ped, car), true);
-            self.counts.deletes += 1;
-        }
-        self.car = Slot::Empty;
-        self.looks = None;
+        debug_assert_eq!(self.car.guid(), Some(car));
+        self.release_car(m, me, Some(ped));
         self.last_order = None;
     }
 
@@ -1884,7 +2189,7 @@ impl Partner {
                 dlog!(Info, "partner", "they are on foot: letting go of the car copy {guid}");
                 self.let_go_of_car(m, me, ped, guid);
             }
-            Slot::Asked { .. } | Slot::Failed { .. } => self.car = Slot::Empty,
+            Slot::Asked { .. } | Slot::Failed { .. } => self.drop_copy(m, me, ped),
             Slot::Empty => {}
         }
     }
@@ -1901,6 +2206,46 @@ fn ped_out(m: &Mod, ped: Guid, car: Guid) -> Guid {
     car
 }
 
+/// Allow a running traversal task to finish across a short ledge. Never
+/// protect a large teleport or prolong the deadline from repeated packets.
+fn protected_crossing(at: Vector3, s: &PlayerState, active: bool) -> bool {
+    active && world::flat_distance(at, v3(s.pos)) <= 2.5
+        && (at.z - s.pos[2]).abs() <= 6.0
+        && s.has(flags::CLIMBING | flags::JUMPING | flags::FALLING)
+}
+
+/// Interpolate only small horizontal corrections. Never interpolate across
+/// a scene, a stop, a reversal, a large packet gap or a change of floor.
+#[derive(Default)]
+struct FootMotion {
+    last: Option<(Instant, [f32; 3], [f32; 3])>,
+}
+
+impl FootMotion {
+    fn filter(&mut self, p: &mut PlayerState, now: Instant, inactive: bool) {
+        let old = self.last.take();
+        if inactive || p.vehicle.is_some() || p.scene || p.dead
+            || p.has(flags::CLIMBING | flags::JUMPING | flags::FALLING | flags::RAGDOLL
+                | flags::SWIMMING | flags::DIVING | flags::DOWNED | flags::SPECTATING)
+            || p.vel[0].hypot(p.vel[1]) <= MOVING_MPS {
+            return;
+        }
+        if let Some((last, pos, vel)) = old {
+            let dt = now.saturating_duration_since(last).as_secs_f32();
+            if dt < 0.2 && (p.pos[2] - pos[2]).abs() < 0.5
+                && (p.pos[0] - pos[0]).hypot(p.pos[1] - pos[1]) < 2.0
+                && vel[0] * p.vel[0] + vel[1] * p.vel[1] > 0.0 {
+                let weight = 1.0 - (-dt / 0.065).exp();
+                for k in 0..2 {
+                    let expected = pos[k] + vel[k] * dt;
+                    p.pos[k] = expected + (p.pos[k] - expected) * weight;
+                }
+            }
+        }
+        self.last = Some((now, p.pos, p.vel));
+    }
+}
+
 /// Their state moved `lead_s` seconds on along their velocity (on foot
 /// and in a vehicle).
 pub fn predicted(s: &PlayerState, lead_s: f32) -> PlayerState {
@@ -1910,7 +2255,13 @@ pub fn predicted(s: &PlayerState, lead_s: f32) -> PlayerState {
             pos[k] += vel[k] * lead_s;
         }
     };
-    step(&mut p.pos, s.vel);
+    if s.vehicle.is_some() || s.has(flags::SWIMMING | flags::DIVING) {
+        step(&mut p.pos, s.vel);
+    } else if !s.has(flags::CLIMBING | flags::JUMPING | flags::FALLING | flags::RAGDOLL) {
+        let lead = lead_s.min(0.18).min(1.2 / s.vel[0].hypot(s.vel[1]).max(MOVING_MPS));
+        p.pos[0] += s.vel[0] * lead;
+        p.pos[1] += s.vel[1] * lead;
+    }
     if let Some(v) = &mut p.vehicle {
         step(&mut v.pos, v.vel);
     }
@@ -1939,6 +2290,116 @@ pub fn pull_toward(from: Vector3, to: Vector3) -> (f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_local_player_handle_is_relinquished_without_deletion() {
+        let guid = Guid { low: 17, high: 1 };
+        let mut p = Partner { ped: Slot::Have { guid, model: 21 }, ..Default::default() };
+        assert!(!p.protect_player(Guid { low: 18, high: 1 }));
+        assert!(p.protect_player(guid));
+        assert!(p.ped().is_none());
+        assert_eq!(p.counts.deletes, 0);
+    }
+
+    #[test]
+    fn pending_search_is_throttled_but_gets_a_new_window_on_recovery() {
+        let now = Instant::now();
+        let mut p = Partner::default();
+        assert!(p.stream.lookup_due(now));
+        assert!(!p.stream.lookup_due(now + Duration::from_millis(99)));
+        assert!(p.stream.lookup_due(now + Duration::from_millis(100)));
+        p.prepare(true, false, None, None);
+        assert!(p.prepare(false, false, Some(5), Some(15.0)));
+        assert!(!p.prepare(false, false, Some(6), Some(15.0)));
+        assert!(p.stream.next_lookup.is_none());
+    }
+
+    #[test]
+    fn fades_and_gaps_require_two_distinct_fresh_packets() {
+        let mut gate = Gate::Open.advance(true, false, Some(8));
+        assert_eq!(gate, Gate::Loading);
+        gate = gate.advance(false, true, None);
+        assert_eq!(gate, Gate::Interrupted);
+        gate = gate.advance(false, false, Some(u32::MAX));
+        assert_eq!(gate.advance(false, false, Some(u32::MAX)), gate);
+        assert_eq!(gate.advance(false, false, Some(u32::MAX - 1)), gate);
+        assert_eq!(gate.advance(false, false, Some(0)), Gate::Open);
+        assert_eq!(gate.advance(false, true, Some(0)), Gate::Interrupted);
+    }
+
+    #[test]
+    fn distant_spawns_have_hysteresis_and_reunion_is_one_shot() {
+        let mut p = Partner::default();
+        for (metres, far) in [(5000.0, true), (400.0, true), (350.0, false), (400.0, false)] {
+            assert!(!p.prepare(false, false, Some(1), Some(metres)));
+            assert_eq!(p.stream.far, far);
+        }
+        assert!(p.take_reunion());
+        assert!(!p.take_reunion());
+    }
+
+    #[test]
+    fn a_model_change_needs_confirmation_from_a_newer_state() {
+        let mut stream = Lifecycle { seq: Some(5), ..Default::default() };
+        assert!(!stream.confirm_change(8));
+        assert!(!stream.confirm_change(8));
+        stream.seq = Some(6);
+        assert!(!stream.confirm_change(7));
+        stream.seq = Some(7);
+        assert!(stream.confirm_change(7));
+    }
+
+    #[test]
+    fn repeated_streaming_losses_back_off_and_recover() {
+        let mut s = Lifecycle::default();
+        let now = Instant::now();
+        for _ in 0..10 { s.lost(now); }
+        assert!(s.cooling(now + Duration::from_secs(3)));
+        assert!(!s.cooling(now + Duration::from_secs(4)));
+        let after = now + Duration::from_secs(11);
+        s.lost(after);
+        assert!(!s.cooling(after + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn manual_vehicle_refresh_requires_a_stationary_matching_driver() {
+        let mut v = Vehicle { instance: 9, seat: -1, ..Default::default() };
+        assert!(Partner::refreshable_driver(&v, 9));
+        assert!(!Partner::refreshable_driver(&v, 8));
+        v.vel[0] = 1.0;
+        assert!(!Partner::refreshable_driver(&v, 9));
+        v.vel[0] = 0.0;
+        v.entering = true;
+        assert!(!Partner::refreshable_driver(&v, 9));
+        v.entering = false;
+        v.seat = 0;
+        assert!(!Partner::refreshable_driver(&v, 9));
+    }
+
+    #[test]
+    fn losing_a_car_invalidates_its_cached_identity_and_seat_state() {
+        let mut p = Partner {
+            car: Slot::Have { guid: Guid { low: 7, high: 1 }, model: 45 },
+            copy_instance: 19, last_seat_try: Some(Instant::now()), parked: true, plate_attempt: true,
+            ..Default::default()
+        };
+        assert_eq!(p.copy_instance(), Some(19));
+        p.forget_car();
+        assert_eq!(p.copy_instance(), None);
+        assert!(!p.parked && !p.plate_attempt && p.last_seat_try.is_none());
+    }
+
+
+    #[test]
+    fn queued_spawn_never_steals_the_player_or_a_preexisting_entity() {
+        let me = Guid { low: 1, high: 0 };
+        let old = Guid { low: 2, high: 0 };
+        let copy = Guid { low: 3, high: 0 };
+        let other = Guid { low: 4, high: 0 };
+        assert_eq!(unique_spawn([old, me].into_iter(), &[old], Some(me)), None);
+        assert_eq!(unique_spawn([me, copy, old].into_iter(), &[old], Some(me)), Some(copy));
+        assert_eq!(unique_spawn([copy, other].into_iter(), &[old], Some(me)), None);
+    }
+
     #[test]
     fn switching_identical_models_replaces_the_old_copy() {
         let mut v = Vehicle { instance: 3, model: 42, ..Default::default() };
@@ -1984,6 +2445,38 @@ mod tests {
             s.flags = flag;
             assert_eq!(replay_count(&s, 1), 0);
         }
+    }
+
+    #[test]
+    fn foot_motion_softens_jitter_but_accepts_stops_turns_and_teleports() {
+        let t = Instant::now();
+        let mut filter = FootMotion::default();
+        let mut p = PlayerState { vel: [4., 0., 0.], ..Default::default() };
+        filter.filter(&mut p, t, false);
+        p.pos[0] = 0.8;
+        filter.filter(&mut p, t + Duration::from_millis(50), false);
+        assert!(p.pos[0] > 0.2 && p.pos[0] < 0.8);
+        for (i, x, vx) in [(2, 0.3, -4.), (3, -12., -4.), (4, -12.1, 0.)] {
+            p.pos[0] = x;
+            p.vel[0] = vx;
+            filter.filter(&mut p, t + Duration::from_millis(50 * i), false);
+            assert_eq!(p.pos[0], x);
+        }
+    }
+
+    #[test]
+    fn climbing_uses_real_height_and_a_bounded_grace_period() {
+        let here = Vector3::new(0., 0., 0.);
+        let mut s = PlayerState { flags: flags::CLIMBING, vel: [8., 0., 7.],
+            pos: [0., 0., 4.], ..Default::default() };
+        assert_eq!(predicted(&s, 0.5).pos, s.pos);
+        assert!(protected_crossing(here, &s, true));
+        assert!(!protected_crossing(here, &s, false));
+        s.pos[2] = 12.;
+        assert!(!protected_crossing(here, &s, true));
+        s.flags = 0;
+        let ahead = predicted(&s, 0.5);
+        assert!(ahead.pos[0] <= 1.2 && ahead.pos[2] == 12.);
     }
 
     #[test]

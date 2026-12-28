@@ -33,6 +33,8 @@ fn call(m: &Mod, hash: u64, name: &'static str, args: &Args) -> Option<Result4> 
 
 /// Every native this module calls, to check against the game at load.
 pub const NATIVES: &[(&str, u64)] = &[
+    ("GET_INTERIOR_FROM_ENTITY", n::GET_INTERIOR_FROM_ENTITY),
+    ("IS_INTERIOR_READY", n::IS_INTERIOR_READY),
     ("CLEAR_OVERRIDE_WEATHER", n::CLEAR_OVERRIDE_WEATHER),
     ("CLEAR_PED_TASKS_IMMEDIATELY", n::CLEAR_PED_TASKS_IMMEDIATELY),
     ("CLEAR_WEATHER_TYPE_PERSIST", n::CLEAR_WEATHER_TYPE_PERSIST),
@@ -337,14 +339,24 @@ pub fn room_to_list() -> bool {
 pub const TOO_FAST_TO_LIST: f32 = 15.0;
 
 fn listed(m: &Mod, at: Vector3, radius: f32, kind: i32) -> Vec<Guid> {
-    if !room_to_list() {
-        return Vec::new();
-    }
+    listing(m, at, radius, kind).0
+}
+
+/// Only a complete listing can establish ownership around a queued spawn.
+/// Ordinary crowd queries can still use partial results.
+pub fn spawn_area(m: &Mod, at: Vector3, radius: f32, cars: bool) -> Option<Vec<Guid>> {
+    let (entities, complete) = listing(m, at, radius, if cars { 2 } else { 1 });
+    complete.then_some(entities)
+}
+
+fn listing(m: &Mod, at: Vector3, radius: f32, kind: i32) -> (Vec<Guid>, bool) {
+    if !room_to_list() { return (Vec::new(), false); }
     let Some(set) = nat!(m, CREATE_ITEMSET, &Args::new().bool(true)).map(|r| r.int()).filter(|s| *s != 0 && *s != -1) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    nat!(m, _GET_ENTITIES_NEAR_POINT, &Args::new().vector(at).float(radius).int(set).int(kind));
-    let size = nat!(m, GET_ITEMSET_SIZE, &Args::new().int(set)).map_or(0, |r| r.int()).clamp(0, 256);
+    let queried = nat!(m, _GET_ENTITIES_NEAR_POINT, &Args::new().vector(at).float(radius).int(set).int(kind)).is_some();
+    let count = nat!(m, GET_ITEMSET_SIZE, &Args::new().int(set)).map(|r| r.int());
+    let size = count.unwrap_or(0).clamp(0, 256);
     let mut out = Vec::new();
     for i in 0..size {
         if kind == LIST_OBJECTS {
@@ -359,7 +371,8 @@ fn listed(m: &Mod, at: Vector3, radius: f32, kind: i32) -> Vec<Guid> {
         out.extend(g.map(|r| r.guid()).filter(|g| g.is_some()));
     }
     nat!(m, DESTROY_ITEMSET, &Args::new().int(set));
-    out
+    let complete = queried && count == Some(size) && size < 256 && out.len() == size as usize;
+    (out, complete)
 }
 
 /// The nearest of `model` (0: any) in [`listed_near`], none of `not`.
@@ -406,6 +419,11 @@ pub fn make_obedient(m: &Mod, ped: Guid) {
 
 pub fn set_invincible(m: &Mod, entity: Guid, on: bool) {
     game::set_invincible(m, entity, on);
+}
+
+pub fn visible(m: &Mod, entity: Guid) -> Option<bool> {
+    if !m.native_exists(n::IS_ENTITY_VISIBLE) { return None; }
+    nat!(m, IS_ENTITY_VISIBLE, &Args::new().guid(entity)).map(|r| r.bool())
 }
 
 pub fn set_visible(m: &Mod, entity: Guid, on: bool) {
@@ -558,7 +576,17 @@ pub fn ped_in_seat(m: &Mod, vehicle: Guid, seat: i32) -> Option<Guid> {
     g.is_some().then_some(g)
 }
 
-/// The seat `ped` sits in, trying them all.
+/// Cleanup must distinguish an empty seat from a failed native call.
+pub fn vacant_except(m: &Mod, car: Guid, replica: Option<Guid>) -> bool {
+    let Some(seats) = nat!(m, GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car))
+        .map(|r| r.int()).filter(|n| (0..=15).contains(n)) else { return false };
+    (-1..seats).all(|seat| {
+        nat!(m, GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(car).int(seat))
+            .is_some_and(|r| !r.guid().is_some() || Some(r.guid()) == replica)
+    })
+}
+
+/// The seat the ped sits in, trying them all.
 pub fn seat_of(m: &Mod, ped: Guid, vehicle: Guid) -> Option<i8> {
     (-1..passenger_seats(m, vehicle) as i8).find(|&seat| ped_in_seat(m, vehicle, i32::from(seat)) == Some(ped))
 }
@@ -633,6 +661,16 @@ pub fn watching_scene(m: &Mod) -> bool {
     let gameplay = || nat!(m, IS_GAMEPLAY_CAM_RENDERING, &Args::new()).map(|r| r.bool());
     let cinematic = || nat!(m, IS_CINEMATIC_CAM_RENDERING, &Args::new()).map(|r| r.bool());
     !screen_faded_in(m) || (gameplay() == Some(false) && cinematic() == Some(false))
+}
+
+/// Optional local hint. Interior IDs never cross the network.
+pub fn interior_loading(m: &Mod, ped: Guid) -> bool {
+    if !m.native_exists(n::GET_INTERIOR_FROM_ENTITY) || !m.native_exists(n::IS_INTERIOR_READY) {
+        return false;
+    }
+    let Some(id) = nat!(m, GET_INTERIOR_FROM_ENTITY, &Args::new().guid(ped))
+        .map(|r| r.int()).filter(|id| *id > 0) else { return false };
+    nat!(m, IS_INTERIOR_READY, &Args::new().int(id)).is_some_and(|r| !r.bool())
 }
 
 /// The time of day: hours, minutes, seconds.

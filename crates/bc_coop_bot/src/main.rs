@@ -970,7 +970,7 @@ impl Bot {
             weapon: 0,
             shots: 0,
             suppressed: false,
-            roam: false,
+            roam: true,
             quiet_shots: 0,
             reload_until: None,
             jump_until: None,
@@ -1112,7 +1112,7 @@ impl Bot {
                     self.log.say("net", &format!("{name} left: {reason}"))
                 }
                 Event::Impact { ent, amount, weapon } => self.impact(ent, amount, weapon),
-                Event::Style { .. } | Event::Refresh | Event::Roster { .. } => {}
+                Event::Style { .. } | Event::Refresh | Event::Snapshots { .. } | Event::Roster { .. } => {}
                 Event::Site(change) => self.log.debug("site", &format!("{change:?}")),
                 Event::Collected { prop } => self.collected(prop),
                 Event::Boom(b) => self.log.say("crowd", &format!("the game's host sent an explosion (type {}) at ({:.1}, {:.1}, {:.1})", b.kind, b.pos[0], b.pos[1], b.pos[2])),

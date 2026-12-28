@@ -26,6 +26,18 @@ use std::time::Instant;
 use larp_mod_api::{Api, CommandFn, Guid, RawPad, RawRow, ScriptStartFn, TickFn, VERSION, Vector3, pad};
 
 mod overlay;
+pub(crate) use overlay::game_foreground;
+
+use crate::settings::Interface;
+static INTERFACE: Mutex<Interface> = Mutex::new(Interface::DEFAULT);
+
+pub(crate) fn set_interface(prefs: Interface) {
+    *lock(&INTERFACE) = prefs;
+}
+
+pub(crate) fn supports_themes() -> bool {
+    vh().is_some_and(|v| v.shapes.is_some())
+}
 
 type Module = *mut c_void;
 type Measure = extern "C" fn(*const c_char, f32, i32) -> f32;
@@ -275,6 +287,19 @@ fn vh() -> Option<&'static Vh> {
     if active() { VH.get() } else { None }
 }
 
+/// Read optional exports once on the game side, never from the UDP thread.
+pub(crate) fn compatibility() -> coop_net::Compatibility {
+    let Some(v) = vh() else { return coop_net::Compatibility::default() };
+    let s = &v.style;
+    coop_net::Compatibility {
+        runtime: Some(((v.hook_version)(), (v.game_version)())),
+        outfits: style_available(),
+        parts: s.parts.is_some() && s.fits.is_some() && s.add.is_some() && s.uninstall.is_some(),
+        plates: s.plate.is_some() && s.set_plate.is_some(),
+        ..Default::default()
+    }
+}
+
 /// "ViceHook 0.3.3 on game 1794606036", for the log.
 pub fn describe() -> Option<String> {
     let v = vh()?;
@@ -478,6 +503,7 @@ struct Input {
     want_text: bool,
     text: VecDeque<u32>,
     pad: RawPad,
+    unfocused: bool,
     pad_before: u32,
     pad_pressed: u32,
 }
@@ -490,6 +516,7 @@ static INPUT: Mutex<Input> = Mutex::new(Input {
     want_text: false,
     text: VecDeque::new(),
     pad: RawPad { connected: 0, buttons: 0, left_trigger: 0.0, right_trigger: 0.0, left_x: 0.0, left_y: 0.0, right_x: 0.0, right_y: 0.0 },
+    unfocused: false,
     pad_before: 0,
     pad_pressed: 0,
 });
@@ -526,6 +553,10 @@ pub fn char_of(vk: u32, shift: bool) -> Option<char> {
 
 extern "C" fn on_key(key: u32, _repeats: u16, _scan: u8, _extended: i32, _alt: i32, was_down: i32, up_now: i32) {
     let mut i = lock(&INPUT);
+    if _alt != 0 && key == 9 && CAPTURE.load(Ordering::Relaxed) {
+        i.unfocused = true;
+        return;
+    }
     let k = (key & 0xff) as usize;
     let down = up_now == 0;
     if matches!(key, 0x10 | 0xA0 | 0xA1) {
@@ -541,7 +572,11 @@ extern "C" fn on_key(key: u32, _repeats: u16, _scan: u8, _extended: i32, _alt: i
             && let Some(c) = char_of(key, i.shift)
             && i.text.len() < 256
         {
-            i.text.push_back(c as u32);
+            // Remember the chord even if Ctrl is released before the next tick.
+            let paste = key == 0x56 && (i.down[0x11] || i.down[0xA2] || i.down[0xA3]);
+            if !paste || was_down == 0 {
+                i.text.push_back(if paste { 0x16 } else { c as u32 });
+            }
         }
     }
 }
@@ -565,6 +600,17 @@ fn poll_pad(retry: &mut Option<Instant>, now: Instant, read: impl FnOnce(&mut Vh
 fn begin_tick(retry: &mut Option<Instant>) {
     let (p, connected) = poll_pad(retry, Instant::now(), |p| vh().and_then(|v| v.pad).is_some_and(|f| f(p) != 0));
     let mut i = lock(&INPUT);
+    // Keep drawing the open menu, but discard focus-switch input even if
+    // the game suspended script ticks until the first frame back.
+    let focused = !CAPTURE.load(Ordering::Relaxed) || game_foreground().is_some();
+    let discard = !focused || i.unfocused;
+    i.unfocused = !focused;
+    if discard {
+        i.down.fill(false);
+        i.went_down.fill(false);
+        i.text.clear();
+        i.shift = false;
+    }
     i.pressed = std::mem::replace(&mut i.went_down, [false; 256]);
     let x = u32::from(p.buttons);
     // XInput's bits to larp's (`larp_mod_api::pad`).
@@ -596,7 +642,16 @@ fn begin_tick(retry: &mut Option<Instant>) {
         right_x: axis(p.thumb_rx),
         right_y: axis(p.thumb_ry),
     };
-    i.pad_pressed = buttons & !i.pad_before;
+    if discard {
+        i.pad.buttons = 0;
+        i.pad.left_trigger = 0.0;
+        i.pad.right_trigger = 0.0;
+        i.pad.left_x = 0.0;
+        i.pad.left_y = 0.0;
+        i.pad.right_x = 0.0;
+        i.pad.right_y = 0.0;
+    }
+    i.pad_pressed = i.pad.buttons & !i.pad_before;
     i.pad_before = buttons;
     if i.pad_pressed != 0 || i.pad.left_x.abs() > 0.6 || i.pad.left_y.abs() > 0.6 {
         USING_PAD.store(true, Ordering::Relaxed);
@@ -977,8 +1032,13 @@ pub fn partner_tag(text: &str, metrics: &str, [x, y]: [f32; 2], scale: f32, heal
 }
 
 fn draw_panels(vh: &Vh) {
-    let tag = lock(&PARTNER_TAG).take();
-    if let (Some(s), Some(t)) = (&vh.shapes, &tag) {
+    let prefs = *lock(&INTERFACE);
+    let shapes = vh.shapes.as_ref().filter(|_| !prefs.basic_overlay);
+    let mut tag = lock(&PARTNER_TAG).take();
+    if let Some(t) = &mut tag {
+        t.scale *= prefs.tag_percent as f32 / 100.;
+    }
+    if let (Some(s), Some(t)) = (shapes, &tag) {
         overlay::paint_tag(s, t);
     } else if let Some(Tag { text, metrics, x, y, scale, health, urgent }) = tag {
         let text = cstring(&format!("{}   {metrics}", fit_text(&text, 16)));
@@ -1002,10 +1062,14 @@ fn draw_panels(vh: &Vh) {
     let mut panels = lock(&PANELS);
     for (surface, panel) in panels.iter_mut().enumerate() {
         let Some(p) = panel else { continue };
-        if surface == 0 && let Some(shapes) = &vh.shapes {
+        if surface == 0 && let Some(shapes) = shapes {
             overlay::paint(shapes, &p.rows, &mut p.layout, USING_PAD.load(Ordering::Relaxed));
         } else if surface == 0 {
-            draw_panel(vh, p, 0.028, 0.10, fit_scale(panel_size(p), (0.40, 0.83)));
+            let factor = prefs.menu_percent as f32 / 100.;
+            let size = panel_size(p);
+            let scale = fit_scale(size, (0.40, 0.83)) * factor;
+            let scaled = (size.0 * scale, size.1 * scale);
+            draw_panel(vh, p, 0.028, 0.10, scale * fit_scale(scaled, (0.50, 0.83)));
         } else {
             draw_panel(vh, p, 0.985 - panel_size(p).0, 0.03, 1.0);
         }
@@ -1044,6 +1108,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interface_preferences_round_trip_and_reject_invalid_settings() {
+        let m = larp_mod_api::Mod::new(&API, "bc_coop").unwrap();
+        let mut store = larp_mod_api::store::Store::open(&m, "phase9_test_preferences");
+        assert_eq!(Interface::load(&store), Interface::DEFAULT);
+        let prefs = Interface { menu_percent: 125, tag_percent: 75, notifications: false, theme: 2, basic_overlay: true };
+        prefs.write(&mut store);
+        assert_eq!(Interface::load(&store), prefs);
+        for (key, value) in [("menu_scale", "999"), ("partner_tag_scale", "78"), ("menu_theme", "unknown"), ("notifications", "invalid"), ("basic_overlay", "invalid")] {
+            store.set(key, value);
+        }
+        assert_eq!(Interface::load(&store), Interface::DEFAULT);
+    }
+
+    #[test]
     fn disconnected_pad_backs_off_and_connected_pad_stays_responsive() {
         let now = Instant::now();
         let mut retry = None;
@@ -1071,7 +1149,7 @@ mod tests {
         }
         let c = crate::coop().take().unwrap();
         assert_eq!(NATIVE_CALLS.with(|n| n.get()), 0);
-        assert!(!c.natives_checked && c.me_state.is_none() && c.last_send.is_none());
+        assert!(c.missing_natives.is_none() && c.me_state.is_none() && c.last_send.is_none());
         assert!(c.last_role_check.is_none() && c.last_snapshot.is_none());
 
         // Menu-key events must wake the same idle path and release capture.
@@ -1137,5 +1215,12 @@ mod tests {
 }
 
 mod style;
+pub(crate) fn style_available() -> bool {
+    vh().is_some_and(|api| {
+        let s = &api.style;
+        s.register.is_some() && s.worn.is_some() && s.equip.is_some() && s.remove.is_some()
+    })
+}
+
 pub(crate) use style::{plate, set_plate, parts, install, uninstall, worn, queue, cancel, dressing};
 use style::StyleApi;

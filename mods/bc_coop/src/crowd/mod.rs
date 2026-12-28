@@ -632,6 +632,7 @@ pub struct Crowd {
     roster: Option<(u32, Vec<u16>)>,
     last_roster: Option<u32>,
     refresh_at: Option<Instant>,
+    refresh_pending: bool,
     pub(crate) repairs: u64,
     /// This player's switch: on the host, whether its street is sent; on
     /// the guest, whether the host's is shown.
@@ -662,6 +663,7 @@ pub struct Crowd {
     /// This player's speed, m/s, at the last guest step.
     speed: f32,
     cleared_at: Option<Instant>,
+    searched_at: Option<Instant>,
     lead: f32,
     rtt_at: Option<Instant>,
     /// Population types of the first few entities deleted, logged.
@@ -695,6 +697,7 @@ impl Default for Crowd {
             roster: None,
             last_roster: None,
             refresh_at: None,
+            refresh_pending: false,
             repairs: 0,
             host: Host::default(),
             copies: HashMap::new(),
@@ -713,6 +716,7 @@ impl Default for Crowd {
             quiet_logged: false,
             speed: 0.0,
             cleared_at: None,
+            searched_at: None,
             lead: 0.05,
             rtt_at: None,
             types_logged: 0,
@@ -732,12 +736,24 @@ impl Default for Crowd {
 }
 
 impl Crowd {
+    pub(crate) fn reset_parts(&mut self) {
+        self.parts = Parts::default();
+    }
+
+    // A local reunion during the cooldown should still get a full roster.
+    // Coalesce repeated requests without allowing peers to bypass throttling.
+    pub(crate) fn recover(&mut self, session: &coop_net::Session, hosting: bool) {
+        self.refresh_pending = self.roam == Some(true);
+        if self.refresh_pending { self.refresh(session, hosting); }
+    }
+
     pub(crate) fn refresh(&mut self, session: &coop_net::Session, hosting: bool) {
         if self.roam != Some(true) || self.refresh_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
             return;
         }
-        if hosting { self.host.force = true; } else if !session.request_refresh() { return; }
         self.refresh_at = Some(Instant::now());
+        if hosting { self.host.force = true; } else if !session.request_refresh() { return; }
+        self.refresh_pending = false;
         self.repairs += 1;
     }
 
@@ -777,26 +793,6 @@ impl Crowd {
         w.car_changes = self.counts.car_changes;
     }
 
-    /// The mission entities ([`ent::MISSION`]) by their ids, for
-    /// `mission_sync.rs`: on the host the ones sent last round, on the guest
-    /// the copies made of them.
-    pub fn mission_ents(&self, hosting: bool) -> Vec<(u16, Guid)> {
-        if hosting {
-            self.host
-                .tracked
-                .iter()
-                .filter(|(_, t)| self.host.chosen.contains(&t.id) && t.detail.is_some_and(|d| d.flags & ent::MISSION != 0))
-                .map(|(g, t)| (t.id, *g))
-                .collect()
-        } else {
-            self.copies
-                .iter()
-                .filter(|(_, c)| c.ent.has(ent::MISSION))
-                .filter_map(|(id, c)| c.have().map(|g| (*id, g)))
-                .collect()
-        }
-    }
-
     fn parts_text(&self) -> String {
         let mut p = self.effective_parts();
         PARTS
@@ -820,6 +816,11 @@ impl Feature for Crowd {
     }
 
     fn step(&mut self, m: &Mod, f: &Frame) -> Option<(String, bool)> {
+        if self.refresh_pending && self.nearby && !f.local_scene && self.roam == Some(true)
+            && f.partner.state_age.is_some_and(|age| age <= crate::roam::HIT_WINDOW)
+        {
+            self.refresh(f.session, f.hosting);
+        }
         self.reaper.guard(m, f.me, &[f.stand_in, f.their_car]);
         if f.hosting {
             if self.thinned || !self.copies.is_empty() {
@@ -888,21 +889,7 @@ impl Feature for Crowd {
     }
 
     fn menu(&mut self, ui: &mut Ui, _connected: bool) {
-        if self.roam.is_some() {
-            ui.info("Street", "Managed by Free Roam");
-            return;
-        }
-        if ui.toggle(
-            "Share the street (the host's people and traffic)",
-            &mut self.on,
-        ) {
-            dlog!(
-                Info,
-                "crowd",
-                "street sharing switched {} from the menu",
-                if self.on { "on" } else { "off" }
-            );
-        }
+        ui.info("NPC weapons and shots", "May crash the game");
         for (word, _, what) in PARTS {
             if let Some(v) = self.parts.get(word)
                 && ui.toggle(&format!("  Street: {what}"), v)
@@ -951,6 +938,7 @@ impl Feature for Crowd {
         self.roster = None;
         self.last_roster = None;
         self.refresh_at = None;
+        self.refresh_pending = false;
         self.keep_guard(m, me);
         self.missing_since = None;
         self.shutdown(m, "the session ended");

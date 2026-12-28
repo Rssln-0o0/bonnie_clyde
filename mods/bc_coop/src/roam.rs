@@ -1,4 +1,4 @@
-//! Free roam is selected before connecting. Keep preferences separate from
+//! All local sessions use Free Roam. Keep preferences separate from
 //! the temporary session overrides, so disconnect never changes settings.
 use std::time::Duration;
 use coop_net::PlayerState;
@@ -16,11 +16,54 @@ pub const STREET: u16 = 256;
 pub const POLICE: u16 = 512;
 pub const PAYMENTS: u16 = 1024;
 pub const APPEARANCE: u16 = 2048;
+// These two bits describe the sending PC's replica, never shared capabilities.
+pub const REPLICA_PRESENT: u16 = 1 << 12;
+pub const REPLICA_FAULT: u16 = 1 << 13;
+const REPLICA_STATUS: u16 = REPLICA_PRESENT | REPLICA_FAULT;
+// Only advertise local holds so the peers cannot echo a pause forever.
+const STORY: u16 = 1 << 14;
+const MONITOR: u16 = 1 << 15;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    #[default]
+    Clear,
+    Story,
+    Unavailable,
+}
+
+impl Guard {
+    pub fn signal(self, state: &mut PlayerState) {
+        let bit = match self {
+            Self::Clear => return,
+            Self::Story => STORY,
+            Self::Unavailable => MONITOR,
+        };
+        state.roam = ENABLED | bit;
+        state.scene = true;
+        state.loot = None;
+        state.shots = 0;
+        state.quiet_shots = 0;
+    }
+
+    fn read(mask: u16) -> Self {
+        if mask & MONITOR != 0 { Self::Unavailable }
+        else if mask & STORY != 0 { Self::Story }
+        else { Self::Clear }
+    }
+}
+
 pub const OPTIONS: &[(&str, u16)] = &[
-    ("Partner replica", PLAYER), ("Weapons", WEAPONS), ("Partner vehicles", CARS),
+    ("Weapons", WEAPONS), ("Partner vehicles", CARS),
     ("Street traffic and NPCs", STREET), ("Shared pursuit", POLICE),
     ("NPC damage", COMBAT), ("Objects and pickups", PROPS), ("Doors", DOORS), ("Robbery sites", SITES),
 ];
+/// Ignore unknown bits so a settings file can never disable player replication
+/// or alter mission guard, diagnostics or payment flags.
+pub(crate) fn disabled_options(saved: u16) -> u16 {
+    OPTIONS.iter().fold(0, |mask, &(_, bit)| mask | (saved & bit))
+}
+
 pub const HIT_WINDOW: Duration = Duration::from_millis(750);
 const FRESH: Duration = Duration::from_secs(3);
 
@@ -28,6 +71,8 @@ const FRESH: Duration = Duration::from_secs(3);
 pub enum Phase {
     #[default]
     Waiting,
+    StoryHold,
+    MonitorHold,
     Mismatch,
     Stale,
     Separate,
@@ -39,7 +84,9 @@ impl Phase {
     pub fn label(self) -> &'static str {
         match self {
             Self::Waiting => "Waiting for both players",
-            Self::Mismatch => "Partner needs Free Roam enabled on the same build",
+            Self::StoryHold => "Story unsupported. Sync paused. Return to Free Roam.",
+            Self::MonitorHold => "Mission monitor offline. Sync paused. Restart the affected game.",
+            Self::Mismatch => "Legacy partner. Basic sync only",
             Self::Stale => "Partner update delayed. Local world restored",
             Self::Separate => "Separate streets. Move within 250 m to share",
             Self::Near => "Nearby world sync enabled",
@@ -50,13 +97,12 @@ impl Phase {
 
 #[derive(Default)]
 pub struct Roam {
-    pub enabled: bool,
     pub phase: Phase,
     pub channels: u16,
     pub disabled: u16,
     pub payments: bool,
     pub resync: bool,
-    pub refresh_partner: bool,
+    pub(crate) recovery: crate::recovery::Tools,
     area: Bubble,
     hits: std::collections::VecDeque<(u16, i32, u32)>,
     pub health: Option<i32>,
@@ -64,11 +110,18 @@ pub struct Roam {
     live: std::collections::VecDeque<(u32, std::time::Instant)>,
     // Keep the guard through loading screens and distance changes.
     pub guard_story: bool,
+    pub local_guard: Guard,
+    remote_guard: Guard,
+    remote_replica: u16,
 }
 
 impl Roam {
+    pub(crate) fn with_disabled(saved: u16) -> Self {
+        Self { disabled: disabled_options(saved), ..Self::default() }
+    }
+
     pub fn reset(&mut self) {
-        *self = Self { enabled: self.enabled, disabled: self.disabled, payments: self.payments, ..Self::default() };
+        *self = Self { disabled: self.disabled, payments: self.payments, ..Self::default() };
     }
 
     pub fn offer(&self, available: u16) -> u16 {
@@ -81,32 +134,41 @@ impl Roam {
     }
 
     pub fn allows(&self, bit: u16) -> bool {
-        !self.enabled || self.channels & bit != 0
+        self.channels & bit != 0
     }
 
     pub fn update(&mut self, me: Option<&PlayerState>, peer: Option<&PlayerState>, age: Option<Duration>) {
         self.channels = 0;
-        if !self.enabled || peer.is_some_and(|p| p.roam & ENABLED == 0) {
-            self.guard_story = false;
-        } else if me.is_some_and(|p| p.roam & ENABLED != 0)
+        self.remote_replica = peer.filter(|_| age.is_some_and(|d| d <= FRESH))
+            .map_or(0, |p| p.roam & REPLICA_STATUS);
+        if me.is_some_and(|p| p.roam & ENABLED != 0)
             && peer.is_some() && age.is_some_and(|d| d <= FRESH)
         {
             self.guard_story = true;
         }
         let phase = match (me, peer) {
-            (Some(a), Some(b)) if self.enabled => {
-                if b.roam & ENABLED == 0 {
-                    Phase::Mismatch
-                } else if age.is_none_or(|d| d > FRESH) {
+            (Some(a), Some(b)) => {
+                if age.is_none_or(|d| d > FRESH) {
                     Phase::Stale
                 } else if a.scene || b.scene || a.roam & ENABLED == 0 {
                     Phase::Waiting
+                } else if b.roam & ENABLED == 0 {
+                    // Classic protocol-10 peers send a zero mask but still
+                    // replicate players and cars. Never infer shared world authority.
+                    self.channels = a.roam & (PLAYER | CARS);
+                    Phase::Mismatch
                 } else {
                     let d = (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]);
                     self.area.update(Some(d));
                     // Host keeps sending while apart. The guest's local bubble
                     // decides when to draw copies without a second handshake.
-                    self.channels = a.roam & b.roam;
+                    self.channels = a.roam & b.roam & !(REPLICA_STATUS | STORY | MONITOR);
+                    // Never allow dependent capabilities without their prerequisites.
+                    if self.channels & PLAYER == 0 {
+                        self.channels &= !(APPEARANCE | COMBAT | WEAPONS | CARS);
+                    }
+                    if self.channels & STREET == 0 { self.channels &= !COMBAT; }
+                    if self.channels & PROPS == 0 { self.channels &= !SITES; }
                     if !self.area.inside { Phase::Separate }
                     else if d >= 280.0 { Phase::Edge }
                     else { Phase::Near }
@@ -114,14 +176,62 @@ impl Roam {
             }
             _ => Phase::Waiting,
         };
-        if self.channels == 0 {
+        if self.channels & ENABLED == 0 {
             self.area.update(None);
         }
         self.phase = phase;
         if !self.combat() || !me.is_some_and(|s| !s.dead && !s.has(coop_net::flags::DOWNED | coop_net::flags::SPECTATING)) {
             self.health = None;
-        self.live.clear();
+            self.live.clear();
         }
+    }
+
+    pub fn remote_status(&self) -> &'static str {
+        match self.remote_replica {
+            REPLICA_PRESENT => "Spawned",
+            REPLICA_FAULT => "Replica problem",
+            _ => "No report",
+        }
+    }
+
+    /// Missing samples and fades do not revoke a previously created replica.
+    pub fn suspend_replica(&self) -> bool {
+        matches!(self.phase, Phase::Waiting | Phase::Stale)
+    }
+
+    pub fn wait_for_stream(&mut self) {
+        if self.paused() { return; }
+        if self.phase != Phase::Stale { self.phase = Phase::Waiting; }
+        self.channels = 0;
+        self.invalidate_hits();
+    }
+
+    pub fn paused(&self) -> bool {
+        matches!(self.phase, Phase::StoryHold | Phase::MonitorHold)
+    }
+
+    // None means the scan was not due or failed transiently. Only an actual
+    // clear result may release a hold. Keep remote holds across missing states.
+    pub fn check_guard(&mut self, scan: Option<Guard>, peer: Option<&PlayerState>) {
+        if !self.guard_story {
+            self.local_guard = Guard::Clear;
+            self.remote_guard = Guard::Clear;
+            return;
+        }
+        if let Some(value) = scan { self.local_guard = value; }
+        if let Some(state) = peer { self.remote_guard = Guard::read(state.roam); }
+        self.phase = match (self.local_guard, self.remote_guard) {
+            (Guard::Unavailable, _) | (_, Guard::Unavailable) => Phase::MonitorHold,
+            (Guard::Story, _) | (_, Guard::Story) => Phase::StoryHold,
+            _ => return,
+        };
+        self.channels = 0;
+        self.area.update(None);
+        self.invalidate_hits();
+    }
+
+    pub fn effects_allowed(&self, age: Option<Duration>) -> bool {
+        self.sharing_nearby() && age.is_some_and(|age| age <= HIT_WINDOW)
     }
 
     pub fn combat(&self) -> bool {
@@ -164,13 +274,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guard_keeps_both_players_paused_between_scans_without_echoing() {
+        let mut a = Roam::default();
+        let mut b = Roam::default();
+        let live = PlayerState { roam: ENABLED | STREET | PLAYER | COMBAT, ..Default::default() };
+        let tick = |r: &mut Roam, scan, peer: &PlayerState| {
+            r.update(Some(&live), Some(peer), Some(Duration::ZERO));
+            r.check_guard(scan, Some(peer));
+        };
+        tick(&mut a, Some(Guard::Story), &live);
+        let mut wire = live.clone();
+        a.local_guard.signal(&mut wire);
+        assert!(wire.scene);
+        tick(&mut b, Some(Guard::Clear), &wire);
+        assert!(a.paused() && b.paused() && !a.combat() && !b.combat());
+        assert_eq!(b.local_guard, Guard::Clear);
+        tick(&mut a, None, &live);
+        assert!(a.paused());
+        tick(&mut a, Some(Guard::Clear), &live);
+        tick(&mut b, None, &live);
+        assert!(a.combat() && b.combat());
+        tick(&mut b, Some(Guard::Unavailable), &live);
+        tick(&mut b, None, &live);
+        assert_eq!(b.phase, Phase::MonitorHold);
+        b.reset();
+        assert!(!b.paused() && b.local_guard == Guard::Clear);
+    }
+
+    #[test]
+    fn simultaneous_story_holds_require_both_clear_and_survive_missing_packets() {
+        let mut r = Roam::default();
+        let live = PlayerState { roam: ENABLED | PLAYER, ..Default::default() };
+        let mut remote = live.clone();
+        Guard::Story.signal(&mut remote);
+        r.update(Some(&live), Some(&remote), Some(Duration::ZERO));
+        r.check_guard(Some(Guard::Story), Some(&remote));
+        r.update(Some(&live), None, None);
+        r.check_guard(Some(Guard::Clear), None);
+        assert!(r.paused());
+        Guard::Unavailable.signal(&mut remote);
+        r.update(Some(&live), Some(&remote), Some(Duration::ZERO));
+        r.check_guard(None, Some(&remote));
+        assert_eq!(r.phase, Phase::MonitorHold);
+        r.update(Some(&live), Some(&live), Some(Duration::ZERO));
+        r.check_guard(None, Some(&live));
+        assert!(r.allows(PLAYER) && !r.paused());
+    }
+
+    #[test]
     fn hits_require_a_recent_live_snapshot_and_two_capable_peers() {
-        let mut r = Roam { enabled: true, ..Default::default() };
-        let mut me = PlayerState { roam: ENABLED | COMBAT, ..Default::default() };
+        let mut r = Roam::default();
+        let mut me = PlayerState { roam: ENABLED | STREET | PLAYER | COMBAT, ..Default::default() };
         let mut peer = PlayerState { roam: ENABLED, ..Default::default() };
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
         assert!(!r.combat());
-        peer.roam |= COMBAT;
+        peer.roam |= STREET | PLAYER | COMBAT;
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
         r.note_sent(10);
         assert!(r.accepts(10) && !r.accepts(11));
@@ -191,6 +349,133 @@ mod tests {
     }
 
     #[test]
+    fn visibility_does_not_depend_on_host_role_or_legacy_mode() {
+        let mut r = Roam::default();
+        let mask = r.offer(crate::feature::Features::default().offer_with_style(true));
+        let a = PlayerState { roam: mask, ..Default::default() };
+        let mut b = PlayerState::default();
+        for peer in [0, mask, ENABLED | PLAYER, 0] {
+            b.roam = peer;
+            r.update(Some(&a), Some(&b), Some(Duration::ZERO));
+            assert!(r.allows(PLAYER) && r.guard_story);
+            if peer == 0 {
+                assert_eq!(r.channels, PLAYER | CARS);
+                assert!(!r.sharing_nearby() && !r.combat());
+            }
+        }
+        b.scene = true;
+        r.update(Some(&a), Some(&b), Some(Duration::ZERO));
+        assert!(!r.allows(PLAYER));
+        b.scene = false;
+        r.update(Some(&a), Some(&b), Some(Duration::from_secs(4)));
+        assert!(!r.allows(PLAYER));
+    }
+
+    #[test]
+    fn loopback_role_swap_keeps_replica_reports_and_guard_recovery_bidirectional() {
+        use coop_net::{Me, Role, Session, Status, Timing};
+        let me = |role| Me { role: Some(role), name: role.name().into(), code: String::new(), version: "test".into() };
+        let host = Session::host_with(0, me(Role::Jason), Timing::default()).unwrap();
+        let guest = Session::join_with(([127,0,0,1], host.port()).into(), me(Role::Lucia), Timing::default()).unwrap();
+        let wait = |ready: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !ready() {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&|| host.view().status == Status::Connected && guest.view().status == Status::Connected);
+        let live = PlayerState { roam: ENABLED | PLAYER | APPEARANCE, ..Default::default() };
+        for (sender, receiver) in [(&host, &guest), (&guest, &host)] {
+            let mut r = Roam::default();
+            for signal in [REPLICA_FAULT, REPLICA_PRESENT, STORY, REPLICA_PRESENT, MONITOR, REPLICA_PRESENT] {
+                let mut wire = live.clone();
+                match signal {
+                    STORY => Guard::Story.signal(&mut wire),
+                    MONITOR => Guard::Unavailable.signal(&mut wire),
+                    _ => wire.roam |= signal,
+                }
+                let seq = sender.send_state(&wire).unwrap();
+                wait(&|| receiver.view().partner.is_some_and(|p| p.state_seq == Some(seq)));
+                let p = receiver.view().partner.unwrap();
+                r.update(Some(&live), p.state.as_ref(), p.state_age);
+                r.check_guard(Some(Guard::Clear), p.state.as_ref());
+                assert_eq!(r.paused(), matches!(signal, STORY | MONITOR));
+                if !r.paused() {
+                    assert_eq!(r.remote_replica, signal);
+                    assert!(r.allows(PLAYER) && r.allows(APPEARANCE));
+                }
+                assert_eq!(receiver.view().status, Status::Connected);
+            }
+        }
+    }
+
+    #[test]
+    fn peer_diagnostics_expire_and_cannot_enable_features() {
+        let mut r = Roam::default();
+        let mut p = PlayerState { roam: ENABLED | PLAYER | REPLICA_PRESENT, ..Default::default() };
+        r.update(Some(&p), Some(&p), Some(Duration::ZERO));
+        assert_eq!(r.remote_status(), "Spawned");
+        assert_eq!(r.channels, ENABLED | PLAYER);
+        p.roam = ENABLED | PLAYER | REPLICA_FAULT;
+        r.update(Some(&p), Some(&p), Some(Duration::ZERO));
+        assert_eq!(r.remote_status(), "Replica problem");
+        assert_eq!(r.channels, ENABLED | PLAYER);
+        r.update(Some(&p), Some(&p), Some(Duration::from_secs(4)));
+        assert_eq!(r.remote_status(), "No report");
+    }
+
+    #[test]
+    fn effects_require_a_fresh_nearby_session() {
+        for phase in [Phase::Near, Phase::Edge] {
+            let r = Roam { phase, ..Default::default() };
+            assert!(r.effects_allowed(Some(HIT_WINDOW)));
+            assert!(!r.effects_allowed(Some(HIT_WINDOW + Duration::from_millis(1))));
+            assert!(!r.effects_allowed(None));
+        }
+        for phase in [Phase::Waiting, Phase::Separate, Phase::Stale, Phase::Mismatch, Phase::StoryHold, Phase::MonitorHold] {
+            let r = Roam { phase, ..Default::default() };
+            assert!(!r.effects_allowed(Some(Duration::ZERO)));
+        }
+    }
+
+    #[test]
+    fn stream_wait_blocks_interactions_without_overriding_the_guard() {
+        let mut r = Roam { phase: Phase::Near, channels: ENABLED | PLAYER | STREET | COMBAT, ..Default::default() };
+        r.wait_for_stream();
+        assert!(r.suspend_replica() && !r.combat() && !r.allows(PLAYER));
+        for phase in [Phase::StoryHold, Phase::MonitorHold, Phase::Stale] {
+            r.phase = phase;
+            r.wait_for_stream();
+            assert_eq!(r.phase, phase);
+        }
+    }
+
+    #[test]
+    fn temporary_gaps_do_not_revoke_a_replica() {
+        let mut r = Roam::default();
+        let s = PlayerState { roam: ENABLED | PLAYER, ..Default::default() };
+        r.update(Some(&s), Some(&s), Some(Duration::from_secs(4)));
+        assert!(r.suspend_replica() && !r.allows(PLAYER));
+        r.update(Some(&s), None, None);
+        assert!(r.suspend_replica());
+        r.update(Some(&s), Some(&s), Some(Duration::ZERO));
+        assert!(!r.suspend_replica() && r.allows(PLAYER));
+        r.check_guard(Some(Guard::Story), Some(&s));
+        assert!(r.paused() && !r.suspend_replica());
+    }
+
+    #[test]
+    fn saved_options_only_affect_user_channels() {
+        let mut profile = Roam::with_disabled(u16::MAX);
+        profile.reset();
+        let offer = profile.offer(crate::feature::Features::default().offer_with_style(true));
+        assert_eq!(offer, ENABLED | PLAYER | APPEARANCE);
+        assert_eq!(disabled_options(0), 0);
+        assert_eq!(disabled_options(STREET | DOORS | STORY), STREET | DOORS);
+    }
+
+    #[test]
     fn switches_require_dependencies_and_both_payment_votes() {
         let mut a = Roam { disabled: STREET | PROPS, ..Default::default() };
         let b = Roam::default();
@@ -205,11 +490,11 @@ mod tests {
 
     #[test]
     fn mission_guard_follows_session_membership_and_ignores_distance() {
-        let mut r = Roam { enabled: true, ..Default::default() };
+        let mut r = Roam::default();
         let a = PlayerState { roam: ENABLED, ..Default::default() };
         let mut b = PlayerState { pos: [3500.0, 0.0, 0.0], ..Default::default() };
         r.update(Some(&a), Some(&b), Some(Duration::ZERO));
-        assert!(!r.guard_story);
+        assert!(r.guard_story);
         b.roam = ENABLED;
         r.update(Some(&a), Some(&b), Some(Duration::ZERO));
         assert!(r.guard_story && !r.sharing_nearby());
@@ -223,10 +508,11 @@ mod tests {
     fn appearance_requires_both_preferences_and_a_partner_replica() {
         use crate::feature::Feature;
         let mut features = crate::feature::Features::default();
-        let off = features.offer();
+        let on = features.offer_with_style(true);
+        assert_eq!(features.offer_with_style(false) & APPEARANCE, 0);
+        features.appearance.restore("sync_appearance", "false");
+        let off = features.offer_with_style(true);
         assert_eq!(off & APPEARANCE, 0);
-        features.appearance.restore("sync_appearance", "true");
-        let on = features.offer();
         assert_ne!(on & APPEARANCE, 0);
         assert_eq!(off & on & APPEARANCE, 0);
         let mut host = Roam { disabled: PLAYER, ..Default::default() };
@@ -255,7 +541,7 @@ mod tests {
 
     #[test]
     fn both_players_must_opt_in_and_the_link_must_be_fresh() {
-        let mut r = Roam { enabled: true, ..Default::default() };
+        let mut r = Roam::default();
         let a = PlayerState { roam: ENABLED | PROPS | DOORS, ..Default::default() };
         let mut b = PlayerState::default();
         r.update(Some(&a), Some(&b), Some(Duration::ZERO));
@@ -278,6 +564,6 @@ mod tests {
         r.update(Some(&a), Some(&b), Some(Duration::ZERO));
         assert_eq!((r.phase, r.channels), (Phase::Waiting, 0));
         r.reset();
-        assert!(r.enabled && r.channels == 0);
+        assert_eq!(r.channels, 0);
     }
 }

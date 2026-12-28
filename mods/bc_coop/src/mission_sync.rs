@@ -315,16 +315,6 @@ impl MissionSync {
         self.shown.len()
     }
 
-    /// From `lib.rs` each frame: the crowd's mission entities (on the host
-    /// the ones it sends, on the guest its copies of them).
-    pub fn feed(&mut self, hosting: bool, ents: Vec<(u16, Guid)>) {
-        if hosting {
-            self.host_ents = ents;
-        } else {
-            self.copies = ents;
-        }
-    }
-
     /// From `lib.rs` on the host: this game's newest save stamp.
     pub fn saw_save(&mut self, stamp: Option<u64>) {
         if stamp != self.save {

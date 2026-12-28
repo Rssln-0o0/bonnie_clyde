@@ -192,6 +192,7 @@ pub enum Event {
     Style { id: u32, model: u64, vehicle: Option<u32>, bytes: Vec<u8> },
     Roster { round: u32, ids: Vec<u16> },
     Refresh,
+    Snapshots { styles: bool, world: bool },
     /// On the host: the guest's game had an explosion the guest caused;
     /// make it for real (see [`Session::send_boom_ask`]).
     BoomAsked(Boom),
@@ -215,8 +216,14 @@ pub struct PartnerView {
     pub state_seq: Option<u32>,
     /// How old `state` is.
     pub state_age: Option<Duration>,
+    /// A gap ended since the last gameplay frame, even if the game was blocked.
+    pub stream_resumed: bool,
+    /// Only from a fresh, matched pong belonging to this partner.
+    pub compatibility: Option<crate::Compatibility>,
     /// Only on a guest: the host's clock and weather.
     pub world: Option<WorldState>,
+    /// Time since the last valid world packet, independent of player traffic.
+    pub world_age: Option<Duration>,
     /// How long since anything was heard from them.
     pub heard_ago: Duration,
 }
@@ -254,6 +261,12 @@ pub struct NetStats {
     pub registration_errors: u64,
     pub discovery_errors: u64,
     pub jitter_ms: Option<f32>,
+    pub last_pong: Option<Instant>,
+    /// Percentage of missing sequence numbers in the last 32 accepted state intervals.
+    pub recent_gap_pct: Option<f32>,
+    pub state_stalls: u64,
+    pub last_state_gap: Option<Duration>,
+    pub last_rejoin: Option<Duration>,
     pub refreshes: u64,
     pub peer_restarts: u64,
     pub timeouts: u64,
@@ -305,10 +318,71 @@ struct Partner {
     role: Option<Role>,
     last_heard: Instant,
     state: Option<(u32, PlayerState, Instant)>,
-    world: Option<WorldState>,
+    world: Option<(WorldState, Instant)>,
+}
+
+const STALL: Duration = Duration::from_secs(2);
+const PONG_FRESH: Duration = Duration::from_secs(5);
+
+impl PartnerView {
+    pub fn stalled(&self) -> bool {
+        self.state_age.is_some_and(|age| age >= STALL)
+    }
+}
+
+impl NetStats {
+    pub fn live_rtt(&self) -> Option<f32> {
+        self.rtt_avg_ms.filter(|_| self.last_pong.is_some_and(|t| t.elapsed() < PONG_FRESH))
+    }
+
+    /// Live diagnostics only. Never disconnect or change send rates on this estimate.
+    pub fn quality(&self, peer: Option<&PartnerView>) -> &'static str {
+        let Some(peer) = peer else {
+            return if self.recovering { "Reconnecting" } else { "Waiting for peer" };
+        };
+        if peer.heard_ago >= Duration::from_secs(3) { return "No packets"; }
+        if peer.stalled() { return "State stalled"; }
+        if peer.state.as_ref().is_some_and(|s| s.scene) { return "Partner loading"; }
+        if peer.state.is_none() { return "Awaiting state"; }
+        if peer.stream_resumed { return "Resuming"; }
+        if peer.state_age.is_some_and(|a| a >= Duration::from_millis(750)) { return "Delayed state"; }
+        let Some(rtt) = self.live_rtt() else {
+            return if self.last_pong.is_some() { "No recent pong" } else { "Measuring" };
+        };
+        let Some(gaps) = self.recent_gap_pct else { return "Measuring" };
+        let jitter = self.jitter_ms.unwrap_or_default();
+        if gaps >= 5.0 || jitter >= 50.0 { "Unstable" }
+        else if rtt >= 150.0 { "High latency" }
+        else if gaps >= 1.0 || jitter >= 20.0 || rtt >= 80.0 { "Fair" }
+        else { "Good" }
+    }
+}
+
+#[derive(Default)]
+struct GapWindow {
+    values: [u32; 32],
+    cursor: usize,
+    count: usize,
+    missing: u64,
+}
+
+impl GapWindow {
+    fn record(&mut self, missed: u32) -> Option<f32> {
+        self.missing -= u64::from(self.values[self.cursor]);
+        self.missing += u64::from(missed);
+        self.values[self.cursor] = missed;
+        self.cursor = (self.cursor + 1) % self.values.len();
+        self.count = (self.count + 1).min(self.values.len());
+        (self.count >= 10).then(|| 100.0 * self.missing as f32 / (self.count as u64 + self.missing) as f32)
+    }
 }
 
 struct Shared {
+    local_info: Option<crate::Compatibility>,
+    peer_info: Option<crate::Compatibility>,
+    gaps: GapWindow,
+    stream_resumed: bool,
+    retry_since: Option<Instant>,
     me: Me,
     status: Status,
     partner: Option<Partner>,
@@ -424,6 +498,11 @@ const OFFSET_SAMPLES: usize = 15;
 impl Shared {
     fn new(me: Me) -> Shared {
         Shared {
+            local_info: None,
+            peer_info: None,
+            gaps: GapWindow::default(),
+            stream_resumed: false,
+            retry_since: None,
             me,
             status: Status::Waiting,
             partner: None,
@@ -449,7 +528,22 @@ impl Shared {
         }
     }
 
+    fn interrupt(&mut self, timeout: bool) {
+        if timeout { self.stats.timeouts += 1; } else { self.stats.peer_restarts += 1; }
+        self.retry_since = Some(Instant::now());
+        self.stats.recovering = true;
+    }
+
     fn event(&mut self, e: Event) {
+        if matches!(&e, Event::Joined { .. }) && self.stats.recovering {
+            self.stats.recoveries += 1;
+            self.stats.last_rejoin = self.retry_since.take().map(|t| t.elapsed());
+            self.stats.recovering = false;
+        }
+        if matches!(&e, Event::Failed(_)) {
+            self.stats.recovering = false;
+            self.retry_since = None;
+        }
         if matches!(&e, Event::Left { .. }) {
             // No queued gameplay from the old connection belongs to a new peer.
             self.events.retain(|e| matches!(e, Event::Joined { .. } | Event::Left { .. } | Event::Failed(_)));
@@ -467,6 +561,11 @@ impl Shared {
             self.marks_seen.clear();
             self.pings.clear();
             self.offsets.clear();
+            self.gaps = GapWindow::default();
+            self.stream_resumed = false;
+            self.stats.recent_gap_pct = None;
+            self.stats.last_pong = None;
+            self.peer_info = None;
             self.stats.rtt_last_ms = None;
             self.stats.jitter_ms = None;
             self.stats.rtt_avg_ms = None;
@@ -511,7 +610,9 @@ pub struct Session {
     polled: Option<Mutex<Link>>,
     hosting: bool,
     port: u16,
+    // Action ids are deduplicated independently of the movement stream.
     seq: AtomicU32,
+    action_id: AtomicU32,
     /// The host's address, on a guest.
     target: Option<SocketAddr>,
 }
@@ -661,7 +762,7 @@ impl Session {
             Drive::Thread => (Some(std::thread::Builder::new().name("bc_coop-link".into()).spawn(move || link.run())?), None),
             Drive::Polled => (None, Some(Mutex::new(link))),
         };
-        Ok(Session { socket, shared, sent, stop, thread, polled, hosting, port, seq: AtomicU32::new(0), target })
+        Ok(Session { socket, shared, sent, stop, thread, polled, hosting, port, seq: AtomicU32::new(0), action_id: AtomicU32::new(0), target })
     }
 
     /// With [`Drive::Polled`]: reads everything that arrived and keeps the
@@ -752,7 +853,12 @@ impl Session {
     }
 
     pub fn request_refresh(&self) -> bool {
-        !self.hosting && self.send_once(&Msg::Refresh { id: self.next_id() })
+        !self.hosting && self.send_once(&Msg::Refresh { id: self.next_id(), scope: 0 })
+    }
+
+    pub fn request_snapshots(&self, styles: bool, world: bool) -> bool {
+        let scope = u8::from(styles) | (u8::from(world) << 1);
+        scope != 0 && self.send_once(&Msg::Refresh { id: self.next_id(), scope })
     }
 
     pub fn send_style(&self, model: u64, vehicle: Option<u32>, bytes: &[u8]) -> bool {
@@ -766,7 +872,7 @@ impl Session {
     }
 
     fn next_id(&self) -> u32 {
-        self.seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        self.action_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
     /// Host-observed damage to the guest clone at a specific guest state.
@@ -1172,8 +1278,24 @@ impl Session {
         lock(&self.shared).me.clone()
     }
 
+    /// Publish a copy for the link thread. It must never call game APIs.
+    pub fn set_compatibility(&self, info: crate::Compatibility) {
+        lock(&self.shared).local_info = Some(info);
+    }
+
     pub fn view(&self) -> View {
-        let s = lock(&self.shared);
+        self.view_locked(&lock(&self.shared))
+    }
+
+    /// Take one consistent frame even when the networking thread is active.
+    pub fn view_and_events(&self) -> (View, Vec<Event>) {
+        let mut s = lock(&self.shared);
+        let view = self.view_locked(&s);
+        s.stream_resumed = false;
+        (view, s.events.drain(..).collect())
+    }
+
+    fn view_locked(&self, s: &Shared) -> View {
         View {
             status: s.status.clone(),
             hosting: self.hosting,
@@ -1185,8 +1307,11 @@ impl Session {
                 version: p.version.clone(),
                 state: p.state.as_ref().map(|(_, st, _)| st.clone()),
                 state_seq: p.state.as_ref().map(|(seq, _, _)| *seq),
+                stream_resumed: s.stream_resumed,
+                compatibility: s.peer_info.filter(|_| s.stats.last_pong.is_some_and(|t| t.elapsed() < PONG_FRESH)),
                 state_age: p.state.as_ref().map(|(_, _, at)| at.elapsed()),
-                world: p.world,
+                world: p.world.map(|(world, _)| world),
+                world_age: p.world.map(|(_, at)| at.elapsed()),
                 heard_ago: p.last_heard.elapsed(),
             }),
         }
@@ -1200,6 +1325,7 @@ impl Session {
     /// What the link did since the last call, a line each; oldest first.
     pub fn trace(&self) -> Vec<String> {
         let mut s = lock(&self.shared);
+        if s.trace.is_empty() && s.trace_dropped == 0 { return Vec::new(); }
         let mut lines: Vec<String> = Vec::with_capacity(s.trace.len() + 1);
         if s.trace_dropped > 0 {
             lines.push(format!("({} older trace lines were dropped: nobody read them in time)", s.trace_dropped));
@@ -1232,6 +1358,8 @@ impl Session {
                 (Status::Connecting, _) => self.target,
                 _ => None,
             };
+            s.stats.recovering = false;
+            s.retry_since = None;
             if !matches!(s.status, Status::Closed(_)) {
                 s.status = Status::Closed("you ended the session".into());
             }
@@ -1447,8 +1575,7 @@ impl Link {
                         let reason = if guest { "host restarted" } else { "reconnected" };
                         shared.event(Event::Left { name: old.name, reason: reason.into() });
                         shared.status = if guest { Status::Connecting } else { Status::Waiting };
-                        shared.stats.peer_restarts += 1;
-                        shared.stats.recovering = true;
+                        shared.interrupt(false);
                         shared.stats.hello_attempts = 0;
                         shared.stats.punch_received = 0;
                         shared.stats.closed_replies = 0;
@@ -1604,8 +1731,7 @@ impl Link {
                     let name = p.name.clone();
                     s.trace(format!("nothing from {name} for {:.1} s: connection lost", silent.as_secs_f32()));
                     s.partner = None;
-                    s.stats.timeouts += 1;
-                    s.stats.recovering = true;
+                    s.interrupt(true);
                     s.event(Event::Left { name, reason: "connection lost".into() });
                     if self.target.is_some() {
                         // A guest tries the host again for a while; getting
@@ -1718,7 +1844,13 @@ impl Link {
             let refuse = if protocol != PROTOCOL {
                 Some(version_refusal(&s.me.version, &version, protocol))
             } else if clean_code(&code) != s.me.code {
-                Some("wrong session code".to_owned())
+                Some(if s.me.code.is_empty() {
+                    "wrong session code (host has codes off)"
+                } else if clean_code(&code).is_empty() {
+                    "wrong session code (host requires a code)"
+                } else {
+                    "wrong session code"
+                }.to_owned())
             } else if s.partner.as_ref().is_some_and(|p| p.addr != from && p.last_heard.elapsed() < self.timing.rejoin_after) {
                 Some("this session already has two players".to_owned())
             } else {
@@ -1737,6 +1869,7 @@ impl Link {
             // on a loading screen still pings, so quiet means gone.)
             if let Some(old) = s.partner.take_if(|p| p.addr != from) {
                 s.trace(format!("{} at {} was quiet for {:.1} s: {from} takes the place", old.name, old.addr, old.last_heard.elapsed().as_secs_f32()));
+                s.interrupt(false);
                 s.event(Event::Left { name: old.name, reason: "reconnected".into() });
             }
             let now = Instant::now();
@@ -1748,7 +1881,6 @@ impl Link {
                 None => {
                     s.partner = Some(Partner { addr: from, name: name.clone(), version, role, last_heard: now, state: None, world: None });
                     s.status = Status::Connected;
-                    if s.stats.recovering { s.stats.recoveries += 1; s.stats.recovering = false; }
                     s.stats.retry_started = None;
                     s.trace(format!("{name} joined from {from}; welcome sent"));
                     s.event(Event::Joined { name, role });
@@ -1770,10 +1902,11 @@ impl Link {
         match msg {
             Msg::State { seq, role, state } => take_state(&mut s, seq, role, state),
             Msg::Ping { id, .. } => {
+                let compatibility = s.local_info;
                 drop(s);
-                self.send(from, &Msg::Pong { id, wall: wall_ms() });
+                self.send(from, &Msg::Pong { id, wall: wall_ms(), compatibility });
             }
-            Msg::Pong { id, wall } => take_pong(&mut s, id, wall),
+            Msg::Pong { id, wall, compatibility } => take_pong(&mut s, id, wall, compatibility),
             Msg::Mark { id, note } => take_mark(&mut s, id, note),
             once @ (Msg::Style { .. } | Msg::Site { .. }
             | Msg::Hit { .. }
@@ -1840,6 +1973,7 @@ impl Link {
                     // Ignore delayed welcomes during a healthy session.
                     if s.partner.as_ref().is_some_and(|p| p.last_heard.elapsed() < Duration::from_secs(5)) { return; }
                     if let Some(old) = s.partner.take() {
+                        s.interrupt(false);
                         s.event(Event::Left { name: old.name, reason: "host restarted".into() });
                     }
                 }
@@ -1849,7 +1983,6 @@ impl Link {
                     let name = clean_name(&name);
                     s.partner = Some(Partner { addr: from, name: name.clone(), version: clean_version(&version), role, last_heard: now, state: None, world: None });
                     s.status = Status::Connected;
-                    if s.stats.recovering { s.stats.recoveries += 1; s.stats.recovering = false; }
                     s.stats.retry_started = None;
                     s.stats.session_id = Some(session);
                     s.trace(format!("welcomed by {name} ({role:?}) into session {session:016x}"));
@@ -1869,6 +2002,8 @@ impl Link {
                     s.trace(format!("{} said goodbye", p.name));
                     s.event(Event::Left { name: p.name, reason: "ended the session".into() });
                 }
+                s.stats.recovering = false;
+                s.retry_since = None;
                 s.status = Status::Closed("the host ended the session".into());
             }
             // Before the welcome (or after losing the host) only the
@@ -1886,17 +2021,18 @@ impl Link {
                     Msg::World { world } => {
                         if world.is_sane() {
                             if let Some(p) = &mut s.partner {
-                                p.world = Some(world);
+                                p.world = Some((world, now));
                             }
                         } else {
                             s.trace(format!("dropped an impossible world from the host: {world:?}"));
                         }
                     }
                     Msg::Ping { id, .. } => {
+                        let compatibility = s.local_info;
                         drop(s);
-                        self.send(from, &Msg::Pong { id, wall: wall_ms() });
+                        self.send(from, &Msg::Pong { id, wall: wall_ms(), compatibility });
                     }
-                    Msg::Pong { id, wall } => take_pong(&mut s, id, wall),
+                    Msg::Pong { id, wall, compatibility } => take_pong(&mut s, id, wall, compatibility),
                     Msg::Mark { id, note } => take_mark(&mut s, id, note),
                     once @ (Msg::Style { .. } | Msg::Site { .. }
                     | Msg::Roster { .. }
@@ -1932,6 +2068,7 @@ impl Link {
                         }
                         _ => s.trace(format!("dropped a bad save chunk of save {id} at {at}")),
                     },
+                    once @ Msg::Refresh { scope: 1..=3, .. } => take_once(&mut s, once),
                     other @ (Msg::Impact { .. }
                     | Msg::Refresh { .. }
                     | Msg::Collect { .. }
@@ -1965,12 +2102,25 @@ fn take_state(s: &mut Shared, seq: u32, role: Option<Role>, state: PlayerState) 
     let now = Instant::now();
     // Datagrams can arrive out of order: an older state is dropped.
     let mut missed = 0u64;
-    if let Some((last, _, _)) = &p.state {
+    if let Some((last, _, at)) = &p.state {
         if !newer(seq, *last) {
             s.stats.states_late += 1;
             return;
         }
-        missed = u64::from(seq.wrapping_sub(*last).saturating_sub(1));
+        let gaps = seq.wrapping_sub(*last) - 1;
+        missed = u64::from(gaps);
+        let elapsed = now.saturating_duration_since(*at);
+        if elapsed >= STALL {
+            // A pause/loading screen can stop sampling without losing packets.
+            // Keep lifetime counters, restart the live estimate and notify gameplay once.
+            s.stats.state_stalls += 1;
+            s.stats.last_state_gap = Some(elapsed);
+            s.stream_resumed = true;
+            s.gaps = GapWindow::default();
+            s.stats.recent_gap_pct = None;
+        } else {
+            s.stats.recent_gap_pct = s.gaps.record(gaps);
+        }
     }
     p.state = Some((seq, state, now));
     let role_changed = (p.role != role).then(|| p.name.clone());
@@ -2122,14 +2272,26 @@ fn take_mission_blips(s: &mut Shared, round: u32, blips: Vec<MissionBlip>) {
     s.mission_blips = Some((round, blips));
 }
 
-fn take_pong(s: &mut Shared, id: u32, their_wall: u64) {
+fn take_pong(s: &mut Shared, id: u32, their_wall: u64, info: Option<crate::Compatibility>) {
     let Some(i) = s.pings.iter().position(|(pid, _, _)| *pid == id) else { return };
     let (_, sent_at, our_wall) = s.pings.remove(i).expect("a found index");
     // Older pings never answered are lost.
     s.pings.drain(..i);
-    let rtt = sent_at.elapsed().as_secs_f32() * 1000.0;
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(sent_at);
     let st = &mut s.stats;
     st.pongs += 1;
+    // A queued reply from before a long load is not a live RTT sample.
+    if elapsed >= PONG_FRESH { return; }
+    s.peer_info = info;
+    if st.last_pong.is_some_and(|t| now.saturating_duration_since(t) >= PONG_FRESH) {
+        st.rtt_last_ms = None;
+        st.rtt_avg_ms = None;
+        st.jitter_ms = None;
+        s.offsets.clear();
+    }
+    let rtt = elapsed.as_secs_f32() * 1000.0;
+    st.last_pong = Some(now);
     if let Some(last) = st.rtt_last_ms {
         let delta = (rtt - last).abs();
         st.jitter_ms = Some(st.jitter_ms.map_or(delta, |j| j + (delta - j) / 8.0));
@@ -2194,7 +2356,10 @@ fn take_once(s: &mut Shared, msg: Msg) {
         // Kinds from 20 up: room below for other one-offs.
         Msg::Boom { id, boom } if boom.is_sane() => (20, id, Event::Boom(boom)),
         Msg::Roster { id, round, ids } if valid_roster(&ids) => (25, id, Event::Roster { round, ids }),
-        Msg::Refresh { id } => (26, id, Event::Refresh),
+        Msg::Refresh { id, scope: 0 } => (26, id, Event::Refresh),
+        Msg::Refresh { id, scope: scope @ 1..=3 } => (28, id, Event::Snapshots {
+            styles: scope & 1 != 0, world: scope & 2 != 0,
+        }),
         Msg::Style { id, model, vehicle, data } => {
             let Some(bytes) = b64_decode(&data).filter(|b| crate::valid_style(model, vehicle, b)) else { return };
             (27, id, Event::Style { id, model, vehicle, bytes })
@@ -2289,7 +2454,101 @@ mod tests {
         assert!(matches!(decode(&buf[..n]), Some(Msg::Hello { .. })));
         link.as_guest(welcome(2), addr);
         assert_eq!(guest.stats().session_id, Some(2));
+        assert_eq!((guest.stats().peer_restarts, guest.stats().recoveries), (1, 1));
+        assert!(guest.stats().last_rejoin.is_some());
         assert!(guest.events().iter().any(|e| matches!(e, Event::Left { reason, .. } if reason == "host restarted")));
+    }
+
+    #[test]
+    fn delayed_pong_cannot_revive_old_latency_after_a_load() {
+        let mut s = Shared::new(me());
+        let old = Instant::now() - PONG_FRESH;
+        s.stats.last_pong = Some(old);
+        s.stats.rtt_avg_ms = Some(800.0);
+        s.stats.jitter_ms = Some(70.0);
+        s.pings.push_back((1, old, 1000));
+        let info = Some(crate::Compatibility::default());
+        take_pong(&mut s, 99, 1001, info);
+        assert!(s.peer_info.is_none());
+        take_pong(&mut s, 1, 1001, info);
+        assert!(s.peer_info.is_none());
+        assert_eq!(s.stats.live_rtt(), None);
+        assert!(s.offsets.is_empty());
+        s.pings.push_back((2, Instant::now(), 2000));
+        take_pong(&mut s, 2, 2001, info);
+        assert_eq!(s.peer_info, info);
+        assert!(s.stats.live_rtt().is_some());
+        assert_eq!(s.stats.rtt_avg_ms, s.stats.rtt_last_ms);
+        assert_eq!(s.stats.jitter_ms, None);
+        let first = s.stats.rtt_last_ms.unwrap();
+        s.pings.push_back((3, Instant::now(), 3000));
+        take_pong(&mut s, 3, 3001, None);
+        assert!(s.peer_info.is_none());
+        let second = s.stats.rtt_last_ms.unwrap();
+        assert_eq!(s.stats.rtt_avg_ms, Some(first * 0.8 + second * 0.2));
+        assert_eq!(s.stats.jitter_ms, Some((second - first).abs()));
+    }
+
+    #[test]
+    fn scoped_requests_are_deduplicated_and_invalid_bits_are_ignored() {
+        let mut s = Shared::new(me());
+        for scope in [4, 255, 3, 3] { take_once(&mut s, Msg::Refresh { id: 5, scope }); }
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.events.pop_front(), Some(Event::Snapshots { styles: true, world: true }));
+    }
+
+    #[test]
+    fn recent_gaps_warm_up_and_age_out() {
+        let mut window = GapWindow::default();
+        assert_eq!(window.record(2), None);
+        for _ in 0..8 { assert_eq!(window.record(0), None); }
+        let pct = window.record(0).unwrap();
+        assert!((pct - 100.0 / 6.0).abs() < 0.01);
+        for _ in 0..22 { assert!(window.record(0).unwrap() > 0.0); }
+        assert_eq!(window.record(0), Some(0.0));
+    }
+
+    #[test]
+    fn only_new_valid_state_ends_a_stall_and_only_gameplay_consumes_it() {
+        let addr = "127.0.0.1:30140".parse().unwrap();
+        let guest = Session::join_on(addr, me(), Timing::default(), Drive::Polled).unwrap();
+        let link = guest.polled.as_ref().unwrap().lock().unwrap();
+        link.as_guest(Msg::Welcome { name: "Host".into(), role: None, session: 1, version: "test".into() }, addr);
+        let state = |seq| Msg::State { seq, role: None, state: PlayerState::default() };
+        link.as_guest(state(u32::MAX), addr);
+        lock(&guest.shared).partner.as_mut().unwrap().state.as_mut().unwrap().2 = Instant::now() - STALL;
+        link.as_guest(state(u32::MAX), addr);
+        assert_eq!(guest.stats().quality(guest.view().partner.as_ref()), "State stalled");
+        assert_eq!(guest.stats().state_stalls, 0);
+        link.as_guest(state(0), addr);
+        assert_eq!(guest.stats().states_missed, 0);
+        assert_eq!(guest.stats().state_stalls, 1);
+        assert!(guest.view().partner.unwrap().stream_resumed);
+        assert!(guest.view_and_events().0.partner.unwrap().stream_resumed);
+        assert!(!guest.view_and_events().0.partner.unwrap().stream_resumed);
+
+        {
+            let mut shared = lock(&guest.shared);
+            shared.peer_info = Some(crate::Compatibility::default());
+            shared.stats.last_pong = Some(Instant::now() - PONG_FRESH);
+        }
+        assert!(guest.view().partner.unwrap().compatibility.is_none());
+        let mut stats = guest.stats();
+        let mut peer = guest.view().partner.unwrap();
+        peer.heard_ago = Duration::ZERO;
+        peer.state_age = Some(Duration::ZERO);
+        stats.last_pong = Some(Instant::now());
+        stats.rtt_avg_ms = Some(190.0);
+        stats.recent_gap_pct = Some(0.0);
+        assert_eq!(stats.quality(Some(&peer)), "High latency");
+        stats.rtt_avg_ms = Some(45.0);
+        assert_eq!(stats.quality(Some(&peer)), "Good");
+        stats.jitter_ms = Some(60.0);
+        assert_eq!(stats.quality(Some(&peer)), "Unstable");
+        peer.heard_ago = Duration::from_secs(4);
+        assert_eq!(stats.quality(Some(&peer)), "No packets");
+        stats.last_pong = Some(Instant::now() - Duration::from_secs(6));
+        assert_eq!(stats.live_rtt(), None);
     }
 
     #[test]
@@ -2298,9 +2557,11 @@ mod tests {
         s.event(Event::Payout { amount: 42 });
         s.once_seen.push_back((2, 9));
         s.stats.rtt_avg_ms = Some(45.0);
+        s.peer_info = Some(crate::Compatibility::default());
         s.props.push_back((1, vec![]));
         s.event(Event::Left { name: "Guest".into(), reason: "connection lost".into() });
         assert!(s.props.is_empty() && s.once_seen.is_empty());
+        assert!(s.peer_info.is_none());
         assert!(s.stats.rtt_avg_ms.is_none());
         assert_eq!(s.events.len(), 1);
         assert!(matches!(s.events.front(), Some(Event::Left { .. })));

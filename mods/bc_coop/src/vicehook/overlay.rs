@@ -1,6 +1,6 @@
 //! Cached ViceHook menu. Design coordinates are pixels at 1080p.
 //! No texture creation, text measurement or window polling while hidden.
-use super::{OwnedRow, OwnedSpan, Shapes, cstring};
+use super::{Interface, OwnedRow, OwnedSpan, Shapes, cstring};
 use std::{
     ffi::{CString, c_void},
     sync::OnceLock,
@@ -23,26 +23,53 @@ static TEXTURE: OnceLock<i32> = OnceLock::new();
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn IsIconic(hwnd: *mut c_void) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetClientRect(hwnd: *mut c_void, rect: *mut [i32; 4]) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
 }
 
-fn viewport() -> Option<[i32; 2]> {
+pub(crate) fn game_foreground() -> Option<*mut c_void> {
     let mut pid = 0;
-    let mut rect = [0; 4];
-    // SAFETY: query only our foreground window. RECT is four signed LONGs.
+    // SAFETY: only query window ownership. Never draw onto another window.
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.is_null()
-            || GetWindowThreadProcessId(hwnd, &mut pid) == 0
-            || pid != std::process::id()
-            || GetClientRect(hwnd, &mut rect) == 0
-        {
-            return None;
-        }
+        (!hwnd.is_null() && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+            && pid == std::process::id()).then_some(hwnd)
     }
-    (rect[2] > 0 && rect[3] > 0).then_some([rect[2], rect[3]])
+}
+
+fn retain_size(last: &mut Option<[i32; 2]>, measured: Option<[i32; 2]>) -> Option<[i32; 2]> {
+    if let Some([w, h]) = measured && w >= 320 && h >= 180 {
+        *last = Some([w, h]);
+    }
+    *last
+}
+
+fn viewport() -> Option<[i32; 2]> {
+    // Shared across layout invalidations and both overlay surfaces.
+    static LAST: std::sync::Mutex<Option<[i32; 2]>> = std::sync::Mutex::new(None);
+    let measured = game_foreground().and_then(|hwnd| {
+        let mut rect = [0; 4];
+        // SAFETY: RECT is four signed LONGs. Ignore minimized windows.
+        unsafe {
+            (IsIconic(hwnd) == 0 && GetClientRect(hwnd, &mut rect) != 0)
+                .then_some([rect[2], rect[3]])
+        }
+    });
+    retain_size(&mut super::lock(&LAST), measured)
+}
+
+#[test]
+fn viewport_survives_focus_loss_and_resize() {
+    let mut last = None;
+    assert_eq!(retain_size(&mut last, None), None);
+    let full = Some([2560, 1440]);
+    assert_eq!(retain_size(&mut last, full), full);
+    for transient in [None, Some([0, 0]), Some([160, 30])] {
+        assert_eq!(retain_size(&mut last, transient), full);
+    }
+    assert_eq!(retain_size(&mut last, Some([1280, 720])), Some([1280, 720]));
 }
 
 enum Draw {
@@ -52,7 +79,34 @@ enum Draw {
     Art(i32, f32, f32, f32, f32),
 }
 
+// Recolour once when building the cache. Keep the banner and health colours intact.
+fn apply_theme(ops: &mut [Draw], theme: usize) {
+    if theme == 0 { return; }
+    for op in ops {
+        let c = match op {
+            Draw::Round(_, c) | Draw::Line(_, _, c) | Draw::Text(_, _, _, _, c, _, _) => c,
+            Draw::Art(..) => continue,
+        };
+        *c = match (theme, *c) {
+            (1, 0x161321f7 | 0x21162ce6) => 0x082433fa,
+            (1, PEACH) => 0x73efdfff,
+            (1, PAPER) => 0xeffaffff,
+            (1, DIM) => 0xb2ccdfff,
+            (1, INK) => 0x062234ff,
+            (1, 0x393248ff | 0x37283dff | 0x594761ff) => 0x244557ff,
+            (2, 0x161321f7 | 0x21162ce6 | INK) => 0x000000ff,
+            (2, PEACH) => 0xffe353ff,
+            (2, PAPER | DIM) => 0xffffffff,
+            (2, 0xffffff26) => 0xffffff85,
+            (2, 0x393248ff | 0x37283dff | 0x594761ff) => 0x373737ff,
+            _ => *c,
+        };
+    }
+}
+
 pub(super) struct Layout {
+    menu_percent: i32,
+    theme: usize,
     screen: [i32; 2],
     checked: Instant,
     pad: bool,
@@ -60,6 +114,7 @@ pub(super) struct Layout {
 }
 
 pub(super) fn paint(s: &Shapes, rows: &[OwnedRow], cached: &mut Option<Layout>, pad: bool) {
+    let prefs = *super::lock(&super::INTERFACE);
     let mut screen = cached.as_ref().map_or([1920, 1080], |l| l.screen);
     if cached
         .as_ref()
@@ -72,14 +127,15 @@ pub(super) fn paint(s: &Shapes, rows: &[OwnedRow], cached: &mut Option<Layout>, 
     }
     if cached
         .as_ref()
-        .is_none_or(|l| l.pad != pad || screen != l.screen)
+        .is_none_or(|l| l.pad != pad || screen != l.screen
+            || l.menu_percent != prefs.menu_percent || l.theme != prefs.theme)
     {
         // The SDK copies premultiplied BGRA. Zero is a valid texture ID.
         let art = *TEXTURE.get_or_init(|| {
             s.texture_from_pixels
                 .map_or(-1, |create| create(BANNER_ART.0.as_ptr().cast(), 960, 216))
         });
-        *cached = Some(Layout::build(rows, screen, pad, art, s.measure));
+        *cached = Some(Layout::build(rows, screen, pad, art, s.measure, prefs));
     }
     if let Some(layout) = cached {
         for op in &layout.ops {
@@ -98,6 +154,7 @@ pub(super) fn paint(s: &Shapes, rows: &[OwnedRow], cached: &mut Option<Layout>, 
 // Only the anchor and distance scale change on most frames. Cache measured
 // labels and rounded geometry in design pixels, then translate on the stack.
 struct Badge {
+    theme: usize,
     label: String,
     metrics: String,
     urgent: bool,
@@ -108,7 +165,7 @@ struct Badge {
 
 const BADGE_WIDTH: f32 = 286.;
 impl Badge {
-    fn new(tag: &super::Tag, screen: [i32; 2], measure: Option<super::Measure>) -> Self {
+    fn new(tag: &super::Tag, screen: [i32; 2], measure: Option<super::Measure>, theme: usize) -> Self {
         let mut ops = Vec::with_capacity(5);
         let dx = screen[1] as f32 / (screen[0] as f32 * H);
         let mut b = Builder {
@@ -139,7 +196,9 @@ impl Badge {
         );
         b.text(&tag.metrics, half - 12., -34., 131., 14., PEACH, 2, 3);
         b.round(-half + 13., -20., BADGE_WIDTH - 26., 4., 2., 0x594761ff);
+        apply_theme(&mut ops, theme);
         Self {
+            theme,
             label: tag.text.clone(),
             metrics: tag.metrics.clone(),
             urgent: tag.urgent,
@@ -152,6 +211,7 @@ impl Badge {
 
 pub(super) fn paint_tag(s: &Shapes, t: &super::Tag) {
     static CACHE: std::sync::Mutex<Option<Badge>> = std::sync::Mutex::new(None);
+    let theme = super::lock(&super::INTERFACE).theme;
     let mut cache = super::lock(&CACHE);
     let mut screen = cache.as_ref().map_or([1920, 1080], |b| b.screen);
     let check = cache
@@ -161,10 +221,10 @@ pub(super) fn paint_tag(s: &Shapes, t: &super::Tag) {
         screen = viewport().unwrap_or(screen);
     }
     if cache.as_ref().is_none_or(|b| {
-        b.label != t.text || b.metrics != t.metrics || b.urgent != t.urgent || screen != b.screen
+        b.theme != theme || b.label != t.text || b.metrics != t.metrics || b.urgent != t.urgent || screen != b.screen
     }) {
         let checked = cache.as_ref().map(|b| b.checked);
-        let mut b = Badge::new(t, screen, s.measure);
+        let mut b = Badge::new(t, screen, s.measure, theme);
         if !check && let Some(old) = checked {
             b.checked = old;
         }
@@ -174,7 +234,7 @@ pub(super) fn paint_tag(s: &Shapes, t: &super::Tag) {
     }
     let Some(b) = cache.as_ref() else { return };
     let dx = t.scale * screen[1] as f32 / (screen[0] as f32 * H);
-    if t.x.min(1. - t.x) < BADGE_WIDTH * 0.5 * dx {
+    if t.x.min(1. - t.x) < BADGE_WIDTH * 0.5 * dx || t.y < 53. * t.scale / H {
         return;
     }
     let x = |v: f32| t.x + (v - LEFT) * t.scale;
@@ -240,7 +300,7 @@ fn badge_measures_and_clips_long_names_separately_from_latency() {
         health: Some(0.5),
         urgent: false,
     };
-    let badge = Badge::new(&t, [1920, 1080], None);
+    let badge = Badge::new(&t, [1920, 1080], None, 0);
     assert!(matches!(&badge.ops[2], Draw::Text(name,..) if name.to_string_lossy().ends_with('…')));
     assert!(matches!(&badge.ops[3], Draw::Text(stats,..) if stats.to_string_lossy()==t.metrics));
 }
@@ -280,8 +340,11 @@ impl Layout {
         pad: bool,
         art: i32,
         measure: Option<super::Measure>,
+        prefs: Interface,
     ) -> Self {
         let mut layout = Self {
+            menu_percent: prefs.menu_percent,
+            theme: prefs.theme,
             screen,
             pad,
             checked: Instant::now(),
@@ -313,9 +376,10 @@ impl Layout {
         }
         let bar = if root { 52. } else { 54. };
         let content: f32 = body.iter().map(|r| height(r, root)).sum();
-        let total = BANNER + bar + content + 68.;
+        let total = BANNER + bar + content + 86.;
         let aspect = screen[0] as f32 / screen[1] as f32;
-        let unit = (952. / total).min(1.).min(aspect * H * 0.90 / W) / H;
+        let requested = prefs.menu_percent as f32 / 100.;
+        let unit = (952. / total).min(requested).min(aspect * H * 0.90 / W) / H;
         let mut b = Builder {
             ops: &mut layout.ops,
             dx: unit / aspect,
@@ -385,6 +449,8 @@ impl Layout {
             b.text(action, x + w + 8., y + 34., 71., 16., DIM, 0, 0);
             x += w + 91.;
         }
+        b.text(concat!("v", env!("CARGO_PKG_VERSION")), W - 22., y + 60., 160., 14., DIM, 2, 3);
+        apply_theme(&mut layout.ops, prefs.theme);
         layout
     }
 }
@@ -640,7 +706,7 @@ impl Builder<'_> {
 
 #[cfg(test)]
 pub(super) fn exercise_menu(rows: &[OwnedRow], root: bool) -> Layout {
-    let layout = Layout::build(rows, [1920, 1080], !root, 0, None);
+    let layout = Layout::build(rows, [1920, 1080], !root, 0, None, Interface::DEFAULT);
     assert!(layout.ops.iter().any(|op| matches!(op, Draw::Art(0, ..))));
     let has = |word: &str| {
         layout
@@ -676,6 +742,26 @@ mod tests {
         }
     }
     #[test]
+    fn interface_size_and_theme_change_cached_geometry_and_colours() {
+        let rows = [row("Bonnie & Clyde > Interface", 1), row("Theme", 2)];
+        for (percent, theme, colour) in [(75, 1, 0x73efdfff), (100, 0, PEACH), (125, 2, 0xffe353ff)] {
+            let prefs = Interface { menu_percent: percent, theme, ..Interface::DEFAULT };
+            let l = Layout::build(&rows, [1920, 1080], false, 0, None, prefs);
+            let expected = W / 1920. * percent as f32 / 100.;
+            assert!(l.ops.iter().any(|op| matches!(op, Draw::Art(_, _, _, w, _) if (w - expected).abs() < 0.0001)));
+            assert!(l.ops.iter().any(|op| matches!(op, Draw::Round(_, c) if *c == colour)));
+        }
+    }
+
+    #[test]
+    fn footer_includes_the_local_package_version() {
+        let rows = [row("Connect", 1), row("Host a session", 2)];
+        let layout = Layout::build(&rows, [1280, 720], false, -1, None, Interface::DEFAULT);
+        assert!(layout.ops.iter().any(|op| matches!(op, Draw::Text(t, ..)
+            if t.to_bytes() == concat!("v", env!("CARGO_PKG_VERSION")).as_bytes())));
+    }
+
+    #[test]
     fn longest_pages_stay_inside_the_window() {
         let mut rows = vec![row("Bonnie & Clyde > Advanced > Synchronization", 1)];
         for _ in 0..17 {
@@ -685,7 +771,7 @@ mod tests {
             ));
         }
         for screen in [[1280, 720], [1280, 1024], [3440, 1440], [900, 1600]] {
-            let l = Layout::build(&rows, screen, false, -1, None);
+            let l = Layout::build(&rows, screen, false, -1, None, Interface { menu_percent: 125, ..Interface::DEFAULT });
             for op in l.ops {
                 let inside = |x: f32, y: f32| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
                 match op {
@@ -711,7 +797,7 @@ mod tests {
             row("", 3),
             row(" Enter ok  Esc cancel  Bksp delete", 0),
         ];
-        let l = Layout::build(&rows, [1920, 1080], true, 1, None);
+        let l = Layout::build(&rows, [1920, 1080], true, 1, None, Interface::DEFAULT);
         let labels: Vec<_> = l
             .ops
             .iter()

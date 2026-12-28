@@ -36,7 +36,11 @@ mod missions;
 mod moves;
 mod objects;
 mod probe;
+mod budget;
+mod compatibility;
+mod connect;
 mod report;
+mod recovery;
 mod roam;
 mod monitor;
 mod loot;
@@ -126,6 +130,8 @@ struct Coop {
     adapters: Option<Vec<(String, std::net::Ipv4Addr)>>,
     connection_error: Option<String>,
     last_disconnect: Option<String>,
+    pending_host: Option<(std::net::SocketAddrV4, bool)>,
+    pasted: Option<String>,
     last_network: Option<String>,
     session_started: Option<Instant>,
     partner: Partner,
@@ -140,6 +146,7 @@ struct Coop {
     features: feature::Features,
     /// The experimental switches as last kept (`extras.txt`).
     kept: Vec<(&'static str, String)>,
+    extras_retry: settings::SaveRetry,
     last_send: Option<Instant>,
     last_role_check: Option<Instant>,
     /// The role this game plays now (chosen, or from its model).
@@ -149,9 +156,12 @@ struct Coop {
     /// The last command typed into the menu, offered again next time.
     last_command: String,
     // What the log needs.
-    natives_checked: bool,
+    missing_natives: Option<usize>,
+    profile: coop_net::Compatibility,
+    last_compatibility: Option<compatibility::Report>,
     marks: u32,
     perf: Perf,
+    budget: budget::Budget,
     last_snapshot: Option<Instant>,
     last_stats: Option<Instant>,
     last_offset: Option<Instant>,
@@ -191,14 +201,19 @@ fn coop() -> MutexGuard<'static, Option<Coop>> {
 }
 
 fn new_coop(settings: Settings) -> Coop {
+    let roam = roam::Roam::with_disabled(settings.sync_disabled);
+    let mut features = feature::Features::default();
+    features.objects.enable_effects();
     Coop {
-        roam: roam::Roam::default(),
+        roam,
         monitor: monitor::Monitor::default(),
         settings,
         session: None,
         adapters: None,
         connection_error: None,
         last_disconnect: None,
+        pending_host: None,
+        pasted: None,
         last_network: None,
         session_started: None,
         partner: Partner::default(),
@@ -208,16 +223,20 @@ fn new_coop(settings: Settings) -> Coop {
         hud: hud::Hud::default(),
         rules_seen: None,
         selftest: None,
-        features: feature::Features::default(),
+        features,
         kept: Vec::new(),
+        extras_retry: settings::SaveRetry::default(),
         last_send: None,
         last_role_check: None,
         role: None,
         warned_same_role: false,
         last_command: String::new(),
-        natives_checked: false,
+        missing_natives: None,
+        profile: vicehook::compatibility(),
+        last_compatibility: None,
         marks: 0,
         perf: Perf::default(),
+        budget: budget::Budget::default(),
         last_snapshot: None,
         last_stats: None,
         last_offset: None,
@@ -244,13 +263,14 @@ fn new_coop(settings: Settings) -> Coop {
 
 fn main(m: Mod) {
     let settings = Settings::load(&m);
+    settings.interface.apply(&m);
     let path = debug::open(&m, settings.log_level);
     debug::install_panic_hook();
     let mut c = new_coop(settings);
     c.kept = feature::load_kept(&m, &mut c.features);
     header(&m, &c);
     c.auto = autotest::AutoTest::load(&m);
-    dlog!(Info, "mod", "experimental switches (off unless kept on): {:?}", c.kept);
+    dlog!(Info, "mod", "effective experimental preferences: {:?}", c.kept);
     let menu_key = c.settings.menu_key;
     *coop() = Some(c);
     m.log(&format!(
@@ -261,7 +281,7 @@ fn main(m: Mod) {
     ));
 
     let t = m.clone();
-    let mut menu = Menu::new("Bonnie & Clyde").key(menu_key).width(46);
+    let mut menu = Menu::new("Bonnie & Clyde").footer(concat!("v", env!("CARGO_PKG_VERSION"))).key(menu_key).width(46);
     let mut typing = None;
     m.on_tick(move || tick(&t, &mut menu, &mut typing));
 
@@ -298,13 +318,20 @@ fn version() -> String {
     format!("{}+{}", env!("CARGO_PKG_VERSION"), env!("COOP_BUILD_UNIX"))
 }
 
-fn start_session(c: &mut Coop, s: Session) {
+fn start_session(m: &Mod, c: &mut Coop, s: Session) {
+    c.features.follow.begin_roam(m);
+    dlog!(Info, "roam", "Free Roam active, offering {:#06x}, appearance preference {}, supported {}",
+        c.roam.offer(c.features.offer()), c.features.appearance.enabled, vicehook::style_available());
     c.last_send = None;
     c.last_role_check = None;
     c.latch.interrupt();
     c.perf = Perf::default();
+    c.budget = budget::Budget::default();
     c.connection_error = None;
     c.adapters = None;
+    c.last_compatibility = None;
+    c.profile = compatibility::local(c);
+    s.set_compatibility(c.profile);
     c.session = Some(s);
     c.monitor = monitor::Monitor::default();
     c.counts_at_start = debug::counts();
@@ -347,6 +374,7 @@ fn end_session(m: &Mod, c: &mut Coop, why: &str) {
         s.close();
         drain_trace(&s);
     }
+    c.pending_host = None;
     c.session_started = None;
     if c.held_since.is_some() { m.hide_panel(larp_mod_api::panel::Surface::Hud); }
     c.roam.reset();
@@ -374,6 +402,10 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
     {
         let mut guard = coop();
         let Some(c) = guard.as_mut() else { return };
+        if c.settings.retry.due() { c.settings.save(m); }
+        if c.extras_retry.due() {
+            feature::save_kept(m, &c.features, &mut c.kept, &mut c.extras_retry);
+        }
         let input_owned = menu.is_open() || typing.is_some() || m.key_pressed(c.settings.menu_key)
             || (m.pad_down(larp_mod_api::pad::RIGHT_SHOULDER) && m.pad_pressed(larp_mod_api::pad::LEFT));
         let mark_pressed = !input_owned && m.key_pressed(c.settings.mark_key);
@@ -390,12 +422,12 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
             }
         }
         let started = active.then(Instant::now);
-        if active {
+        if let Some(start) = started {
             c.perf.tick();
             if let Some(s) = &c.session {
                 s.poll();
             }
-            frame(m, c, input_owned);
+            frame(m, c, input_owned, start);
             auto_frame(m, c);
         }
         for want in std::mem::take(&mut c.auto_wants) {
@@ -422,7 +454,18 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         }
         match typing {
             Some(t) => {
-                let done = match edit(t, &m.typed()) {
+                let keys = m.typed();
+                let paste = matches!(t.field, Field::Address | Field::PunchHost | Field::PunchFriend)
+                    && (keys.contains(&'\u{16}') || (m.key_pressed(0x56)
+                        && [0x11, 0xA2, 0xA3].into_iter().any(|key| m.key_down(key))));
+                let edit_result = if paste {
+                    match connect::read() {
+                        Ok(addr) => t.text = addr,
+                        Err(why) => m.notify(why, 3000),
+                    }
+                    Edit::Going
+                } else { edit(t, &keys) };
+                let done = match edit_result {
                     Edit::Going => {
                         show_typing(m, t);
                         None
@@ -449,7 +492,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
                 menu.tick(m, |ui| build_menu(ui, c, &mut actions, &mut begin));
                 if let Some(field) = begin {
                     let text = match field {
-                        Field::Address => String::new(),
+                        Field::Address => c.pasted.take().unwrap_or_default(),
                         Field::Name => c.settings.name.clone(),
                         Field::Code => c.settings.code.clone(),
                         Field::Bags | Field::PunchFriend | Field::PunchHost => String::new(),
@@ -464,7 +507,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
             }
         }
         if input_owned || menu.is_open() || c.auto.active() {
-            feature::save_kept(m, &c.features, &mut c.kept);
+            feature::save_kept(m, &c.features, &mut c.kept, &mut c.extras_retry);
         }
         // Navigation reads raw keys and controller state first. Consume the
         // closing press as well, then let the game resume on its next tick.
@@ -472,7 +515,9 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
             input::block_gameplay(m);
         }
         if let Some(started) = started {
-            c.perf.work(started.elapsed().as_secs_f32() * 1000.0);
+            let ms = started.elapsed().as_secs_f32() * 1000.0;
+            c.perf.work(ms);
+            if c.session.is_some() { c.budget.observe(ms); }
         }
     }
     // run() locks Coop itself. Dispatch only after releasing the tick guard.
@@ -491,6 +536,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         }
         let (text, tone) = match result {
             Ok(t) => (t, Tone::Good),
+            Err(t) if connection => (menu::connection_tip(&t).to_owned(), Tone::Warn),
             Err(t) => (t, Tone::Warn),
         };
         if typed {
@@ -546,7 +592,7 @@ fn auto_frame(m: &Mod, c: &mut Coop) {
 /// Every native this mod uses, looked up once in this game build. Takes
 /// the mod's state from the caller: it runs inside a frame, which already
 /// holds the lock (taking it again here would hang the game).
-fn check_natives(m: &Mod, c: &Coop) {
+fn check_natives(m: &Mod, c: &Coop) -> usize {
     let mut all: Vec<(&str, u64)> = world::NATIVES.to_vec();
     all.extend_from_slice(input::NATIVES);
     all.extend_from_slice(sync::NATIVES);
@@ -564,6 +610,7 @@ fn check_natives(m: &Mod, c: &Coop) {
     } else {
         dlog!(Warn, "native", "{} of {} natives are missing in this game build: {}", missing.len(), all.len(), missing.join(", "));
     }
+    missing.len()
 }
 
 /// With no police car saved for the field test: the first car this player
@@ -580,7 +627,7 @@ fn learn_police_car(m: &Mod, c: &mut Coop, me: larp_mod_api::Guid) {
     }
     let Some(model) = world::model_of(m, car).filter(|v| *v != 0) else { return };
     c.settings.test_police = model;
-    c.settings.save(m);
+    if !c.settings.save(m) { return; }
     dlog!(Info, "fieldtest", "you drive with a siren on: saved {model:016x} as the field test's police car");
     m.notify("co-op: saved this police car for the field test", 4000);
 }
@@ -610,17 +657,26 @@ fn refresh_role(m: &Mod, c: &mut Coop, me: Option<larp_mod_api::Guid>) {
     }
 }
 
-fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
-    if !c.natives_checked {
-        c.natives_checked = true;
-        check_natives(m, c);
+fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
+    let network = c.session.as_ref().map(Session::view_and_events);
+    // Keep role checks, idle cleanup, link events and reconnect timers live.
+    // Do not accumulate or replay gameplay from an empty lobby.
+    let waiting = c.selftest.is_none() && !c.auto.active() && network.as_ref().is_some_and(|(v, _)|
+        v.partner.is_none() && matches!(v.status, Status::Waiting | Status::Connecting));
+    if c.missing_natives.is_none() {
+        c.missing_natives = Some(check_natives(m, c));
     }
     let me = game::player_ped(m);
+    if let Some(player) = me && c.partner.protect_player(player) {
+        c.features.appearance.recheck();
+        c.monitor.paused();
+    }
     if c.had_player != Some(me.is_some()) {
         c.had_player = Some(me.is_some());
         dlog!(Info, "state", "{}", if me.is_some() { "this game has a player in the world" } else { "no player in the world (loading?)" });
     }
-    let local_scene = world::watching_scene(m);
+    let local_scene = !waiting && (world::watching_scene(m)
+        || (c.roam.guard_story && me.is_some_and(|ped| c.partner.interior_loading(m, ped))));
     c.local_scene = local_scene;
 
     if c.last_role_check.is_none_or(|t| t.elapsed() >= ROLE_EVERY) {
@@ -634,8 +690,11 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.selftest = None;
     }
 
-    // Only live sessions and explicit tests reach this path.
-    if let Some(p) = me {
+    if waiting {
+        c.latch.interrupt();
+        c.last_send = None;
+        c.me_state = None;
+    } else if let Some(p) = me {
         if local_scene || c.team.downed() {
             c.latch.interrupt();
         } else {
@@ -646,11 +705,15 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.latch.interrupt();
     }
     let mut sent_now = false;
-    if c.last_send.is_none_or(|t| t.elapsed() >= SEND_EVERY) {
+    if !waiting && c.last_send.is_none_or(|t| t.elapsed() >= SEND_EVERY) {
         c.last_send = Some(Instant::now());
         c.me_state = me.and_then(|p| sync::sample(m, p, &mut c.latch));
-        if c.roam.enabled && let Some(s) = c.me_state.as_mut() {
-            s.roam = c.roam.offer(c.features.offer());
+        if let Some(s) = c.me_state.as_mut() {
+            s.scene |= local_scene;
+            let report = if c.partner.suspended() || c.partner.pending() || local_scene {
+                0
+            } else { c.monitor.replica_status(c.partner.ped().is_some()) };
+            s.roam = c.roam.offer(c.features.offer()) | report;
             s.loot = Some(c.team.loot.snapshot());
         }
         if let Some(s) = c.me_state.as_mut()
@@ -662,7 +725,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         sent_now = true;
     }
 
-    let Some(session) = &c.session else {
+    let (Some(session), Some((view, events))) = (&c.session, network) else {
         c.hud.clear(m);
         for f in c.features.all() {
             f.idle(m, me);
@@ -673,17 +736,26 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         return;
     };
     drain_trace(session);
-    let rules = rules_now(c, &session.view());
-    let partner_name = session.view().partner.map_or_else(|| "your partner".to_owned(), |p| p.name);
-    if partner_name != "your partner" {
-        c.partner_name.clone_from(&partner_name);
+    let rules = rules_now(c, &view);
+    let partner_name = view.partner.as_ref().map_or("your partner", |p| p.name.as_str());
+    if let Some(p) = &view.partner && c.partner_name != p.name {
+        c.partner_name.clone_from(&p.name);
     }
     // Events for the features, handed over once the frame is known.
+    let mut team_events = Vec::new();
     let mut npc_hits = Vec::new();
     let mut for_features = Vec::new();
-    for event in session.events() {
+    let mut requested = (false, false);
+    for event in events {
         match event {
             Event::Joined { name, role } => {
+                if let Some((addr, punch)) = c.pending_host.take()
+                    && !view.hosting && view.status == Status::Connected && c.settings.remember
+                {
+                    c.settings.recent.remember(addr, punch);
+                    c.settings.save(m);
+                }
+                c.last_compatibility = None;
                 c.last_replay = None;
                 c.last_send = None;
                 c.quiet_since = None;
@@ -705,17 +777,25 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                         dlog!(Info, "net", "different player joined: replacing held stand-in");
                     }
                 }
-                let theirs = session.view().partner.map(|p| p.version).unwrap_or_default();
-                if theirs != version() {
-                    let them = if theirs.is_empty() { "an older build".to_owned() } else { theirs };
-                    dlog!(Warn, "net", "{name} runs Bonnie & Clyde {them}, you run {}: same protocol, but not the same build", version());
-                    m.notify(&format!("co-op: {name} runs a different build ({them}; you {}). It may misbehave: use the same one.", version()), 10_000);
+                // Even a Welcome and State drained in the same poll must pass
+                // the two-distinct-snapshot gate after a peer replacement.
+                c.partner.prepare(false, true, None, None);
+                if let Some(peer) = &view.partner && peer.version != version() {
+                    let check = compatibility::compare_build(&peer.version);
+                    dlog!(Warn, "net", "partner build comparison: {check}, local {}", version());
+                    m.notify(if peer.version.is_empty() {
+                        "Partner build unknown. Check Diagnostics > Session compatibility."
+                    } else {
+                        "Different mod builds. Check Diagnostics > Session compatibility."
+                    }, 10_000);
                 }
             }
             Event::Left { name, reason } => {
                 c.last_disconnect = Some(reason.clone());
+                requested = (false, false);
                 for_features.clear();
                 npc_hits.clear();
+                team_events.clear();
                 c.monitor.disconnected(matches!(reason.as_str(), "connection lost" | "reconnected" | "host restarted"));
                 c.last_replay = None;
                 c.quiet_since = None;
@@ -729,6 +809,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                 m.log(&text);
                 if reason == "connection lost" {
                     // They may come back: keep their stand-in waiting.
+                    c.partner.prepare(false, true, None, None);
                     c.partner.hold(m);
                     c.held_since = Some(Instant::now());
                     c.held_name = Some(name.clone());
@@ -744,17 +825,12 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
                     f.reset(m, me);
                 }
             }
+            Event::Snapshots { styles, world } => {
+                requested.0 |= styles;
+                requested.1 |= world;
+            }
             Event::NpcHit { attacker, amount, snapshot } => npc_hits.push((attacker, amount, snapshot)),
-            Event::Hit { amount, weapon } => {
-                if c.roam.allows(roam::WEAPONS) && c.roam.allows(roam::PLAYER) {
-                    c.team.on_hit(m, me, rules, amount, weapon, &partner_name);
-                }
-            }
-            Event::Revived => {
-                c.roam.invalidate_hits();
-                c.team.on_revived(m, me, &partner_name);
-            }
-            Event::Payout { amount } => c.team.on_payout(m, me, rules, amount, &partner_name),
+            e @ (Event::Hit { .. } | Event::Revived | Event::Payout { .. }) => team_events.push(e),
             Event::RoleChanged { name, role } => {
                 dlog!(Info, "net", "{name} now plays {role:?}");
                 m.notify(&format!("co-op: {name} now plays {}", role.map_or("someone else", Role::name)), 5000);
@@ -797,15 +873,14 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             Event::Failed(why) => {
                 c.connection_error = Some(why.clone());
                 dlog!(Warn, "net", "session failed: {why}");
-                m.notify(&format!("co-op: {why}"), 8000);
+                m.notify(menu::connection_tip(&why), 8000);
                 m.log(&format!("co-op: {why}"));
             }
         }
     }
-    c.auto_events.clone_from(&for_features);
+    if c.auto.active() { c.auto_events.clone_from(&for_features); }
     let Some(session) = &c.session else { return };
 
-    let view = session.view();
     if let Status::Closed(why) = &view.status {
         let why = why.clone();
         c.connection_error = Some(why.clone());
@@ -856,40 +931,158 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         c.rules_seen = Some(rules);
     }
 
-    if sent_now
-        && let Some(state) = &c.me_state
-        && let Some(seq) = session.send_state(state)
-    {
-        if !view.hosting && !local_scene && !state.dead && !state.has(flags::DOWNED | flags::SPECTATING) {
-            c.roam.note_sent(seq);
-        }
-        dlog!(Trace, "send", "state #{seq}: {}", describe_me(state));
-    }
-
     let partner = view.partner.as_ref();
-
-    if c.roam.enabled {
+    let was_paused = c.roam.paused();
+    {
         let before = (c.roam.phase, c.roam.channels);
         let was_guarded = c.roam.guard_story;
+        let previous_report = c.roam.remote_status();
         c.roam.update(c.me_state.as_ref(), partner.and_then(|p| p.state.as_ref()), partner.and_then(|p| p.state_age));
+        if previous_report != c.roam.remote_status() {
+            dlog!(Info, "sync", "our replica on partner PC: {}", c.roam.remote_status());
+        }
         if was_guarded != c.roam.guard_story {
             dlog!(Info, "roam", "session story guard active: {}", c.roam.guard_story);
             if !c.roam.guard_story {
                 c.features.follow.release_roam_guard();
             }
         }
-        if c.roam.guard_story && let Some(why) = c.features.follow.free_roam_step(m, local_scene) {
-            m.notify(&format!("Free Roam ended: {why}"), 9000);
-            end_session(m, c, &why);
-            return;
+        let scan = if c.roam.guard_story { c.features.follow.free_roam_step(m, local_scene) } else { None };
+        c.roam.check_guard(scan, partner.and_then(|p| p.state.as_ref()));
+        if !c.roam.paused() && let Some(p) = partner {
+            let distance = c.me_state.as_ref().zip(p.state.as_ref()).map(|(a, b)| {
+                (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1])
+            });
+            let loading = local_scene || me.is_none() || p.state.as_ref().is_some_and(|s| s.scene);
+            let seq = p.state_seq.filter(|_| p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW));
+            if p.stream_resumed {
+                // A polled game may have slept through the whole interruption.
+                c.partner.prepare(false, true, None, None);
+                c.roam.invalidate_hits();
+            }
+            if c.partner.prepare(loading, p.stalled() || c.roam.suspend_replica(), seq, distance) {
+                c.roam.wait_for_stream();
+            }
+            if c.partner.take_reunion() {
+                if view.hosting { c.world.refresh_host(); }
+                c.features.appearance.recheck();
+                c.roam.resync = true;
+                c.last_replay = p.state_seq;
+            }
         }
         // Only the guest applies replicas. Preserve the host's stream so
         // crossing the boundary does not wait for a fresh world broadcast.
         let local = if view.hosting || c.roam.sharing_nearby() { c.roam.channels } else { 0 };
         c.features.set_roam(Some(local));
         if before != (c.roam.phase, c.roam.channels) {
-            dlog!(Info, "roam", "{} (channels {})", c.roam.phase.label(), c.roam.channels);
-            m.notify(c.roam.phase.label(), 4000);
+            dlog!(Info, "roam", "{} (local {:?}, peer {:?}, channels {:#06x}, replica {}, appearance {})",
+                c.roam.phase.label(), c.me_state.as_ref().map(|s| s.roam),
+                partner.and_then(|p| p.state.as_ref()).map(|s| s.roam), c.roam.channels,
+                c.roam.allows(roam::PLAYER), c.roam.allows(roam::APPEARANCE));
+            if c.roam.paused() {
+                let alert = match c.roam.local_guard {
+                    roam::Guard::Unavailable => "Mission monitor failed here. Sync paused. Restart your game.",
+                    _ if c.roam.phase == roam::Phase::MonitorHold =>
+                        "Partner's mission monitor failed. Sync paused until they restart.",
+                    _ => "Story missions are unsupported. Still connected. Return to Free Roam to resume sync.",
+                };
+                m.notify(alert, 10000);
+            } else if was_paused {
+                m.notify("Mission guard cleared. Free Roam can resume.", 5000);
+                c.roam.resync = true;
+            } else {
+                m.notify(c.roam.phase.label(), 4000);
+            }
+        }
+    }
+
+    // Publish changes only. No extra packet, polling timer or game API call.
+    if sent_now {
+        let info = compatibility::local(c);
+        if info != c.profile {
+            c.profile = info;
+            session.set_compatibility(info);
+        }
+        if let Some(p) = partner {
+            let current = compatibility::Report::read(c, p, view.hosting);
+            if current.should_save(c.last_compatibility) {
+                c.last_compatibility = Some(current);
+            }
+        }
+    }
+
+    // A frame collected before processing the interruption may contain
+    // transient shots. Keep position and handshake traffic moving.
+    if c.roam.suspend_replica() || c.roam.paused() {
+        c.latch.interrupt();
+        if let Some(state) = &mut c.me_state {
+            state.shots = 0;
+            state.quiet_shots = 0;
+            state.flags &= !flags::SHOOTING;
+        }
+    }
+
+    // Keep snapshots and the transport alive. Never echo a peer's hold.
+    if sent_now
+        && let Some(state) = &c.me_state
+    {
+        let mut held;
+        let state = if c.roam.local_guard == roam::Guard::Clear {
+            state
+        } else {
+            held = state.clone();
+            c.roam.local_guard.signal(&mut held);
+            &held
+        };
+        if let Some(seq) = session.send_state(state) {
+            if !view.hosting && !local_scene && !state.dead && !state.has(flags::DOWNED | flags::SPECTATING) {
+                c.roam.note_sent(seq);
+            }
+            dlog!(Trace, "send", "state #{seq}: {}", describe_me(state));
+        }
+    }
+
+    let request = c.roam.recovery.take();
+    if c.roam.paused() {
+        if request.is_some() { m.notify("Resync skipped while the mission guard is active.", 3500); }
+        // Do not replay queued fire snapshots after a mission hold.
+        let _ = session.take_hazards();
+        if !was_paused {
+            c.world.release(m);
+            c.partner.remove(m, me);
+            c.team.pause_sync(m, me);
+            c.monitor.paused();
+            c.field.abandon(m);
+            for f in c.features.all() {
+                if f.free_roam() {
+                    f.reset(m, me);
+                }
+            }
+            c.hud.clear(m);
+        }
+        c.press_interact = false;
+        c.auto_events.clear();
+        c.last_replay = partner.and_then(|p| p.state_seq);
+        c.latch.interrupt();
+        snapshot(m, c, partner);
+        return;
+    }
+
+    // Evaluate the guard before applying any events received on this frame.
+    for event in team_events {
+        match event {
+            Event::Hit { amount, weapon } => {
+                if partner.is_some_and(|p| p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW))
+                    && c.roam.allows(roam::WEAPONS) && c.roam.allows(roam::PLAYER) {
+                    c.team.on_hit(m, me, rules, amount, weapon, partner_name);
+                }
+            }
+            Event::Revived => {
+                c.roam.invalidate_hits();
+                c.team.on_revived(m, me, partner_name);
+            }
+            Event::Payout { amount } => c.team.on_payout(m, me, rules, amount, partner_name),
+            _ => unreachable!(),
         }
     }
 
@@ -906,7 +1099,10 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             }
             _ => {}
         }
-        note_changes(&format!("partner {}", p.name), &mut c.them_seen, p.state.as_ref().map(Seen::of));
+        let seen = p.state.as_ref().map(Seen::of);
+        if seen != c.them_seen {
+            note_changes(&format!("partner {}", p.name), &mut c.them_seen, seen);
+        }
     }
 
     let partner_role = partner.and_then(|p| p.role);
@@ -922,16 +1118,18 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     if view.hosting {
         // The save and crowd the guest should follow: see savesync.rs and crowd/.
         let extras = sync::HostExtras {
-            save: if c.roam.enabled { None } else { c.features.savesync.stamp(m) },
+            save: None,
             crowd: c.features.crowd.sharing(),
         };
         c.features.mission_sync.saw_save(extras.save);
         c.world.host_tick_with(m, session, rules, extras);
     } else if c.settings.world_sync {
-        c.world.guest_tick(m, partner.and_then(|p| p.world.as_ref()), local_scene, c.settings.air_sync);
+        c.world.guest_tick(m, partner.and_then(|p| p.world.as_ref()), partner.and_then(|p| p.world_age),
+            local_scene, c.settings.air_sync);
     }
 
-    let ping_ms = partner.and_then(|_| session.stats().rtt_avg_ms);
+    let stats = session.stats();
+    let ping_ms = partner.and(stats.live_rtt());
     if let Some(p) = partner {
         c.partner.set_round_trip(ping_ms);
         c.partner.stand_aside = c.features.companion.taken_ped().is_some();
@@ -957,23 +1155,90 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         }
         c.features.crowd.nearby = c.roam.sharing_nearby();
         c.features.objects.sites_on = c.roam.sharing_nearby() && c.roam.channels & roam::SITES != 0;
-        if std::mem::take(&mut c.roam.resync) && c.roam.sharing_nearby() {
-            c.features.crowd.refresh(session, view.hosting);
+        if c.roam.sharing_nearby() && std::mem::take(&mut c.roam.resync) {
+            c.features.crowd.recover(session, view.hosting);
             c.features.objects.refresh_sites();
         }
         let crowd = (view.hosting && combat).then_some(&c.features.crowd);
         let show = c.roam.allows(roam::PLAYER)
             && (c.roam.allows(roam::CARS) || state.as_ref().is_none_or(|s| s.vehicle.is_none()));
-        let repair = c.roam.enabled && show && !local_scene && !c.partner.stand_aside
-            && state.as_ref().is_some_and(|s| !s.dead && !s.scene && s.vehicle.is_none())
-            && (std::mem::take(&mut c.roam.refresh_partner) || c.monitor.repair_due());
-        if (!show || repair) && (c.partner.ped().is_some() || c.partner.car().is_some()) {
+        let suspend = c.roam.suspend_replica() || me.is_none() || local_scene;
+        let nearby = c.me_state.as_ref().zip(state.as_ref()).is_some_and(|(a, b)| {
+            let [x, y, z] = a.pos;
+            (x - b.pos[0]).hypot(y - b.pos[1]).hypot(z - b.pos[2]) <= 120.0
+        });
+        if suspend {
+            c.partner.suspend(m, me, local_scene, state.as_ref().is_some_and(|s| s.scene));
+        } else if show {
+            c.partner.step(m, me, state.as_ref(), p.state_age, p.role, local_scene, rules, crowd);
+        } else if c.partner.ped().is_some() || c.partner.car().is_some() || c.partner.pending() {
+            // Explicit settings or incompatible capabilities, not a temporary gap.
             c.partner.remove(m, me);
         }
-        if show {
-            c.partner.step(m, me, state.as_ref(), p.state_age, p.role, local_scene, rules, crowd);
+        let ped = c.partner.ped().filter(|g| Some(*g) != me);
+        let sampled = c.monitor.sample(m, p, ped, local_scene || me.is_none() || c.partner.stand_aside
+            || c.partner.pending() || (suspend && p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW)),
+            !show && !suspend, nearby);
+        // Sample after stepping. Never replace a replica using an old visibility verdict.
+        use recovery::Action as Repair;
+        let wants = |kind| request == Some(kind) || request == Some(Repair::All);
+        let live = !suspend && !c.partner.suspended() && !c.partner.stand_aside
+            && p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW)
+            && !c.team.downed() && [c.me_state.as_ref(), state.as_ref()].into_iter().all(|s|
+                s.is_some_and(|s| !s.dead && !s.scene && !s.has(flags::DOWNED | flags::SPECTATING)
+                    && s.vehicle.as_ref().is_none_or(|v| !v.entering)));
+        let ready = live && show && nearby && !c.partner.pending() && !c.partner.boarding();
+        let mut character = false;
+        let vehicle = ready && wants(Repair::Vehicle) && c.roam.allows(roam::CARS)
+            && me.zip(state.as_ref().and_then(|s| s.vehicle.as_ref()))
+                .is_some_and(|(player, v)| c.partner.refresh_vehicle(m, player, v));
+        let styles = ready && wants(Repair::Appearance) && c.roam.allows(roam::APPEARANCE);
+        let world_ready = live && c.roam.sharing_nearby()
+            && c.roam.channels & (roam::STREET | roam::PROPS | roam::DOORS | roam::SITES) != 0;
+        let area = world_ready && wants(Repair::World);
+        let send_styles = styles || (vehicle && c.roam.allows(roam::APPEARANCE));
+        if send_styles { c.features.appearance.recheck(); }
+        if send_styles || area { session.request_snapshots(send_styles, area); }
+
+        // A peer may ask for current snapshots only. Never relay the request
+        // back, move entities, reset ledgers or change negotiated settings.
+        let reply = live && (requested.0 || requested.1) && c.roam.recovery.allow_peer(Instant::now());
+        if reply && requested.0 && c.roam.allows(roam::APPEARANCE) {
+            c.features.appearance.republish();
         }
-        c.monitor.sample(m, p, c.partner.ped(), !show || local_scene || me.is_none(), c.partner.stand_aside);
+        if area || (reply && requested.1 && world_ready) {
+            if view.hosting {
+                c.world.refresh_host();
+                c.features.crowd.recover(session, true);
+                c.features.objects.refresh_host();
+                c.features.doors.refresh_host();
+            }
+            if c.roam.allows(roam::SITES) { c.features.objects.refresh_sites(); }
+        }
+        let manual = wants(Repair::Character) && ready;
+        let safe = show && nearby && !suspend && !c.partner.stand_aside && !c.partner.suspended()
+            && !c.partner.pending() && !c.partner.boarding()
+            && !c.team.downed() && c.me_state.as_ref().is_some_and(|s| !s.dead && s.vehicle.is_none()
+                && !s.has(flags::DOWNED | flags::SPECTATING | flags::CLIMBING | flags::JUMPING))
+            && p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW)
+            && state.as_ref().is_some_and(|s| !s.dead && !s.scene && s.vehicle.is_none()
+                && !s.has(flags::DOWNED | flags::SPECTATING | flags::CLIMBING | flags::JUMPING));
+        if safe && (manual || (sampled && c.monitor.repair_candidate()))
+            && me.is_some_and(|g| world::vehicle_of(m, g).is_none())
+            && ped.is_none_or(|g| world::vehicle_of(m, g).is_none())
+            && (if manual { c.monitor.manual_due() } else { c.monitor.repair_due() })
+        {
+            dlog!(Info, "sync", "refreshing on-foot replica, status {}, ped {:?}, age {:?}",
+                c.monitor.label(), ped, p.state_age);
+            c.partner.refresh_ped(m, me);
+            c.features.appearance.recheck();
+            c.monitor.paused();
+            character = manual;
+        }
+        if let Some(action) = request {
+            let done = c.roam.recovery.finish(m, action, [character, vehicle, styles, area]);
+            dlog!(Info, "sync", "manual recovery {action:?}: {done} scheduled");
+        }
         if let Some((attacker, amount)) = c.partner.npc_hit.take()
             && let Some(snapshot) = p.state_seq && view.hosting && combat
         {
@@ -1002,7 +1267,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             }
         }
         for (amount, weapon) in c.partner.hits.drain(..) {
-            if !c.roam.allows(roam::WEAPONS) || !show { continue; }
+            if !c.roam.allows(roam::WEAPONS) || !show
+                || p.state_age.is_none_or(|age| age > roam::HIT_WINDOW) { continue; }
             let sent = session.send_hit(amount, weapon);
             dlog!(Debug, "team", "hit on {} for {amount} sent ({sent})", p.name);
         }
@@ -1010,11 +1276,14 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
 
     // Shared trouble, and what to show.
     let key = key_name(c.settings.interact_key);
-    let them = partner.and_then(|p| p.state.as_ref());
+    // A suspended replica is retained for recovery, not available for rides,
+    // revives, seat swaps, or other interactions using the previous sample.
+    let available = !c.partner.suspended() && !c.roam.suspend_replica() && !local_scene && me.is_some();
+    let them = partner.filter(|_| available).and_then(|p| p.state.as_ref());
+    let stand_in = c.partner.ped().filter(|_| available && !c.partner.pending());
+    let their_car = c.partner.car().filter(|_| available);
     let ctx = team::Ctx {
-        pursuit: if !c.roam.enabled {
-            team::Pursuit::Classic
-        } else if !c.roam.sharing_nearby() || !c.roam.allows(roam::POLICE) {
+        pursuit: if !c.roam.sharing_nearby() || !c.roam.allows(roam::POLICE) {
             team::Pursuit::Paused
         } else if view.hosting {
             team::Pursuit::Host
@@ -1025,38 +1294,42 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
         },
         me,
         them,
-        name: &partner_name,
-        stand_in: c.partner.ped(),
-        their_car: c.partner.car(),
+        name: partner_name,
+        stand_in,
+        their_car,
         rules,
         interact: (std::mem::take(&mut c.press_interact) || m.key_pressed(c.settings.interact_key)) && !input_owned,
         key: &key,
     };
-    let live_loot = c.roam.enabled && !local_scene && c.roam.channels & roam::ENABLED != 0
+    let live_loot = available && c.roam.channels & roam::ENABLED != 0
         && partner.and_then(|p| p.state_age).is_some_and(|age| age <= Duration::from_secs(2));
     c.team.loot.update(them.filter(|_| live_loot).and_then(|p| p.loot));
     c.team.payments = live_loot && c.roam.channels & roam::PAYMENTS != 0;
     let mut prompt = c.team.step(m, session, &ctx);
     let companion = c.features.companion.taken_ped();
-    // The crowd's mission entities, for their blips (mission_sync.rs).
-    if !c.roam.enabled {
-        let mission_ents = c.features.crowd.mission_ents(view.hosting);
-        c.features.mission_sync.feed(view.hosting, mission_ents);
-    }
     if let Some(p) = partner {
+        let fast = |s: &PlayerState| s.vel[0].hypot(s.vel[1]) >= world::TOO_FAST_TO_LIST;
+        let fighting = |s: &PlayerState| s.shots > 0 || s.has(flags::SHOOTING | flags::AIMING);
+        let fresh = them.filter(|_| p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW));
+        c.budget.begin(start, c.roam.sharing_nearby(),
+            c.me_state.as_ref().is_some_and(fast) || fresh.is_some_and(fast),
+            c.me_state.as_ref().is_some_and(fighting) || fresh.is_some_and(fighting));
         let f = feature::Frame {
+            budget: &c.budget,
             me,
             me_state: c.me_state.as_ref(),
             session,
             partner: p,
             them,
             hosting: view.hosting,
+            effects: available && c.roam.effects_allowed(p.state_age),
             local_scene,
-            stand_in: c.partner.ped(),
-            their_car: c.partner.car(),
-            copy_instance: c.partner.copy_instance(),
+            stand_in,
+            their_car,
+            copy_instance: c.partner.copy_instance().filter(|_| available),
             parked_car: if c.roam.allows(roam::CARS) { c.latch.parked_car(c.me_state.as_ref()) } else { None },
-            styles: c.roam.enabled && c.roam.allows(roam::APPEARANCE) && c.roam.allows(roam::PLAYER),
+            retaining_styles: c.partner.suspended(),
+            styles: c.roam.allows(roam::APPEARANCE) && c.roam.allows(roam::PLAYER),
             cars: c.roam.allows(roam::CARS),
             sampled_car: c.latch.sampled_car(),
             companion,
@@ -1067,10 +1340,18 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             interact: ctx.interact && prompt.is_none(),
             settings: &c.settings,
         };
+        let mut timings = [None; 3];
         for feature in c.features.all() {
-            if c.roam.enabled && matches!(feature.name(), "story" | "mission" | "savesync" | "follow" | "companion") {
+            if !feature.free_roam() {
                 continue;
             }
+            let job = match feature.name() {
+                "crowd" => Some(budget::Job::Crowd),
+                "objects" => Some(budget::Job::Objects),
+                "doors" => Some(budget::Job::Doors),
+                _ => None,
+            };
+            let timed = job.map(|j| (j, Instant::now()));
             for e in for_features.iter().filter(|e| !matches!(e, Event::Test(_))) {
                 feature.on_event(m, &f, e);
             }
@@ -1080,7 +1361,9 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             {
                 prompt = Some(line);
             }
+            if let Some((j, t)) = timed { timings[j as usize] = Some((j, t.elapsed())); }
         }
+        for (job, elapsed) in timings.into_iter().flatten() { c.budget.record(job, elapsed); }
     }
     // The field test: its messages, the events its steps wait for, its frame.
     for e in &for_features {
@@ -1091,8 +1374,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
             me,
             them,
             them_age: partner.and_then(|p| p.state_age),
-            stand_in: c.partner.ped(),
-            their_car: c.partner.car(),
+            stand_in,
+            their_car,
             downed: c.team.downed(),
             spectating: c.features.spectate.watching(),
             spectate_on: c.settings.spectate,
@@ -1119,12 +1402,11 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool) {
     }
     // The self-test's and the field test's panels have the corner while they show.
     if c.selftest.is_none() && !c.field.showing() {
-        let info = partner.map(|_| hud::Info { ping_ms, fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: &partner_name, them, me: c.me_state.as_ref(), stand_in: c.partner.ped(), prompt });
+        let info = partner.map(|_| hud::Info { ping_ms, fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: partner_name, them, me: c.me_state.as_ref(), stand_in, prompt });
         c.hud.step(m, c.settings.hud, info);
     }
 
     // The clock offset, always: tools/merge_logs.py lines the logs up by it.
-    let stats = session.stats();
     if let Some(offset) = stats.clock_offset_ms
         && c.last_offset.is_none_or(|t| t.elapsed() >= OFFSET_EVERY)
     {

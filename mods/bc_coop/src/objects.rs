@@ -26,9 +26,9 @@
 //! 3 s), so the hurt its own blast did to copies of the host's people and
 //! cars is not reported as well: the host's real blast decides.
 //!
-//! **Fires and projectiles** (off by default, experimental: `hazards.rs`).
+//! **Fires and projectiles** (enabled by Free Roam, experimental: `hazards.rs`).
 //!
-//! **Objects and pickups** (off by default, experimental). The two games
+//! **Objects and pickups** (negotiated in Free Roam). The two games
 //! have the same map, so the same boxes, bins and pickups stand in both.
 //! What differs is what was moved, broken or taken. The host lists the
 //! objects near each player (`_GET_ENTITIES_NEAR_POINT` into an item set;
@@ -540,8 +540,7 @@ pub struct Objects {
     pub(crate) sites_on: bool,
     sites: sites::Sites,
     pub(crate) roam: Option<bool>,
-    /// This player's switches: explosions, objects, and copies made. All
-    /// off until turned on (experimental).
+    /// Free Roam enables effects before applying saved preferences.
     booms_on: bool,
     props_on: bool,
     spawn_on: bool,
@@ -564,6 +563,8 @@ pub struct Objects {
     taken: HashMap<Guid, u64>,
     last_scan: Option<Instant>,
     last_boom: Option<Instant>,
+    next_scan: usize,
+    effects_active: bool,
     round: u32,
     book: BoomBook,
     boom_since: Option<Instant>,
@@ -585,7 +586,59 @@ fn pickup_owner(host: f32, guest: f32, previous_guest: Option<bool>) -> Option<b
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scan { Explosion, Hazards, Props }
+
+// At most one expensive listing per objects step. Rotate across ready jobs
+// so that low frame rates cannot starve a slower scan.
+fn choose_scan(cursor: &mut usize, due: [bool; 3]) -> Option<Scan> {
+    let jobs = [Scan::Explosion, Scan::Hazards, Scan::Props];
+    for offset in 0..jobs.len() {
+        let i = (*cursor + offset) % jobs.len();
+        if due[i] {
+            *cursor = (i + 1) % jobs.len();
+            return Some(jobs[i]);
+        }
+    }
+    None
+}
+
+// Allow for movement during the packet's trip and the coarse explosion probe.
+fn near_source(source: Option<[f32; 3]>, pos: [f32; 3], radius: f32) -> bool {
+    source.is_some_and(|at| dist3(at, pos) <= radius + 20.0)
+}
+
 impl Objects {
+    fn scan_due(&mut self, f: &Frame, now: Instant) -> Option<Scan> {
+        use crate::budget::Job;
+        // Bound pickup reservation refresh even during sustained combat.
+        let interval = if self.reservations.is_empty() {
+            f.budget.interval(Job::Objects, SAMPLE_EVERY)
+        } else { SAMPLE_EVERY };
+        let due = [
+            f.effects && self.booms() && self.last_boom.is_none_or(|t| now.saturating_duration_since(t) >= BOOM_EVERY),
+            f.effects && self.hazards.due(now),
+            f.hosting && self.props() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= interval),
+        ];
+        // Advance the inner rotation only when this feature wins a slot.
+        if !due.contains(&true) || !f.budget.claim(Job::Objects) { return None; }
+        choose_scan(&mut self.next_scan, due)
+    }
+
+    pub(crate) fn effect_settings(&self) -> (bool, bool) {
+        (self.booms_on, self.hazards.on)
+    }
+
+    pub(crate) fn refresh_host(&mut self) {
+        // Keep pickup ownership, collected IDs and the site ledger intact.
+        self.last_scan = None;
+    }
+
+    pub(crate) fn enable_effects(&mut self) {
+        self.booms_on = true;
+        self.hazards.on = true;
+    }
+
     fn reserve(&mut self, m: &Mod, next: HashMap<Guid, (u64, bool)>) {
         for (&g, &(model, guest)) in &self.reservations {
             if guest && next.get(&g) != Some(&(model, true)) && !self.taken.contains_key(&g)
@@ -632,17 +685,20 @@ impl Objects {
     fn host_step(&mut self, m: &Mod, f: &Frame) {
         let now = Instant::now();
         let Some(me) = f.me else { return };
-        let slow = |g: &Guid| world::velocity(m, *g).is_none_or(|v| v.x.hypot(v.y) < world::TOO_FAST_TO_LIST);
-        let listed_round: Vec<Vector3> = [Some(me), f.stand_in].into_iter().flatten().filter(slow).filter_map(|g| world::coords(m, g)).collect();
-        let anchors: Vec<Vector3> = [Some(me), f.stand_in].into_iter().flatten().filter_map(|g| world::coords(m, g)).collect();
-        if self.booms() && self.last_boom.is_none_or(|t| now.saturating_duration_since(t) >= BOOM_EVERY) {
+        let job = self.scan_due(f, now);
+        let anchors = if job.is_some() {
+            [Some(me), f.stand_in].into_iter().flatten()
+                .filter(|g| job != Some(Scan::Props) || world::velocity(m, *g).is_none_or(|v| v.x.hypot(v.y) < world::TOO_FAST_TO_LIST))
+                .filter_map(|g| world::coords(m, g)).collect::<Vec<_>>()
+        } else { Vec::new() };
+        if job == Some(Scan::Explosion) {
             self.last_boom = Some(now);
             self.watch_booms(m, f, &anchors, now);
         }
-        if self.props() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY) {
+        if job == Some(Scan::Props) {
             self.last_scan = Some(now);
             if world::room_to_list() {
-                self.scan(m, f, &listed_round, now);
+                self.scan(m, f, &anchors, now);
             } else {
                 self.counts.no_room += 1;
             }
@@ -650,7 +706,9 @@ impl Objects {
                 dlog!(Debug, "objects", "free holds on entities: {:?}; listings left out {}", crate::vicehook::free_holds(100_000), self.counts.no_room);
             }
         }
-        self.hazards.host_step(m, f, &anchors, now);
+        if f.effects {
+            self.hazards.host_step(m, f, &anchors, now, job == Some(Scan::Hazards));
+        }
     }
 
     fn in_sphere(&self, m: &Mod, kind: i32, at: [f32; 3], radius: f32) -> Option<bool> {
@@ -1010,12 +1068,18 @@ impl Objects {
 
     fn guest_step(&mut self, m: &Mod, f: &Frame) {
         let now = Instant::now();
-        let mine: Vec<Vector3> = f.me.and_then(|g| world::coords(m, g)).into_iter().collect();
-        if self.booms() && !mine.is_empty() && self.last_boom.is_none_or(|t| now.saturating_duration_since(t) >= BOOM_EVERY) {
-            self.last_boom = Some(now);
-            self.watch_booms(m, f, &mine, now);
+        if f.effects {
+            let job = self.scan_due(f, now);
+            let mine = job.and_then(|_| f.me.and_then(|g| world::coords(m, g)));
+            if job == Some(Scan::Explosion) && let Some(at) = mine {
+                self.last_boom = Some(now);
+                self.watch_booms(m, f, &[at], now);
+            }
+            // Receiving and expiring copies must run even on non-scan frames.
+            self.hazards.guest_step(m, f, mine.filter(|_| job == Some(Scan::Hazards)), now);
+        } else {
+            let _ = f.session.take_hazards();
         }
-        self.hazards.guest_step(m, f, mine.first().copied(), now);
         let rounds = f.session.take_props();
         let dist = match (f.me_state, f.them) {
             (Some(a), Some(b)) => Some(world::flat_distance(v3(a.pos), v3(b.pos))),
@@ -1309,6 +1373,11 @@ impl Feature for Objects {
             || self.reservation_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1))) {
             self.reserve(m, HashMap::new());
         }
+        if self.effects_active && !f.effects {
+            self.hazards.reset(m);
+            self.boom_since = None;
+        }
+        self.effects_active = f.effects;
         self.site_step(m, f);
         if f.hosting {
             self.release_all(m, "hosting now");
@@ -1336,9 +1405,12 @@ impl Feature for Objects {
     fn on_event(&mut self, m: &Mod, f: &Frame, e: &Event) {
         match e {
             Event::Site(change) => self.site_event(f, *change),
-            Event::Boom(b) => self.on_boom(m, f, b),
-            Event::BoomAsked(b) if f.hosting => self.boom_asked(m, f, b),
-            Event::HazardAsked(h) if f.hosting => self.hazards.asked(m, h),
+            Event::Boom(b) if f.effects && (near_source(f.me_state.map(|s| s.pos), b.pos, BOOM_RADIUS)
+                || near_source(f.them.map(|s| s.pos), b.pos, BOOM_RADIUS)) => self.on_boom(m, f, b),
+            Event::BoomAsked(b) if f.hosting && f.effects
+                && near_source(f.them.map(|s| s.pos), b.pos, BOOM_RADIUS) => self.boom_asked(m, f, b),
+            Event::HazardAsked(h) if f.hosting && f.effects
+                && near_source(f.them.map(|s| s.pos), h.pos, hazards::FIRE_RADIUS) => self.hazards.asked(m, h),
             Event::Collected { prop } if f.hosting && self.props() => self.collected(m, f, *prop),
             Event::Collected { prop } if f.hosting => dlog!(Info, "objects", "the guest took pickup {prop}, but objects are off here"),
             _ => {}
@@ -1348,11 +1420,6 @@ impl Feature for Objects {
     fn menu(&mut self, ui: &mut Ui, _connected: bool) {
         if ui.toggle("Share explosions (the host's)", &mut self.booms_on) {
             dlog!(Info, "objects", "explosions switched {} from the menu", if self.booms_on { "on" } else { "off" });
-        }
-        if self.roam.is_some() {
-            ui.info("Objects and pickups", "Managed by Free Roam");
-        } else if ui.toggle("Share objects and pickups (experimental)", &mut self.props_on) {
-            dlog!(Info, "objects", "objects switched {} from the menu", if self.props_on { "on" } else { "off" });
         }
         self.hazards.menu(ui);
     }
@@ -1426,6 +1493,7 @@ impl Feature for Objects {
         self.forget_host();
         self.bubble = Bubble::default();
         self.last_round = None;
+        self.effects_active = false;
         self.book = BoomBook::default();
         self.boom_since = None;
         self.hazards.reset(m);
@@ -1698,6 +1766,39 @@ mod tests {
         assert_eq!(took(copy, true, 1.0, false), Took::No, "not from a car");
         assert_eq!(took(copy, true, 3.0, true), Took::No);
         assert_eq!(took(Slot::Taken { copy: None, sent: Instant::now(), attempts: 1 }, false, 0.0, true), Took::No, "once");
+    }
+
+    #[test]
+    fn scan_budget_rotates_and_skips_unavailable_jobs() {
+        let mut next = 0;
+        for _ in 0..2 {
+            for job in [Scan::Explosion, Scan::Hazards, Scan::Props] {
+                assert_eq!(choose_scan(&mut next, [true; 3]), Some(job));
+            }
+        }
+        assert_eq!(choose_scan(&mut next, [false; 3]), None);
+        assert_eq!(choose_scan(&mut next, [false, true, false]), Some(Scan::Hazards));
+    }
+
+    #[test]
+    fn effects_require_a_plausible_source() {
+        assert!(!near_source(None, [0.0; 3], BOOM_RADIUS));
+        assert!(near_source(Some([0.0; 3]), [130.0, 0.0, 0.0], BOOM_RADIUS));
+        assert!(!near_source(Some([0.0; 3]), [130.0, 0.0, 0.0], hazards::FIRE_RADIUS));
+        assert!(!near_source(Some([0.0; 3]), [f32::NAN; 3], BOOM_RADIUS));
+    }
+
+    #[test]
+    fn free_roam_effects_respect_saved_opt_outs() {
+        let mut o = Objects::default();
+        o.enable_effects();
+        assert!(o.booms() && o.hazards.on && !o.spawn_on);
+        o.restore("objects_booms", "false");
+        o.restore("objects_hazards", "false");
+        assert!(!o.booms() && !o.hazards.on);
+        o.booms_broken = Some("unavailable".into());
+        o.enable_effects();
+        assert!(!o.booms());
     }
 
     #[test]

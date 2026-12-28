@@ -113,8 +113,11 @@ pub(crate) fn show_typing(m: &Mod, t: &Typing) {
     } else {
         p.text(format!(" {}_", t.text), Tone::Value);
     }
+    if matches!(t.field, Field::Address | Field::PunchHost | Field::PunchFriend) {
+        p.text(" Ctrl+V pastes IPv4 and port", Tone::Dim);
+    }
     p.rule();
-    p.text(" Enter ok  Esc cancel  Bksp delete", Tone::Dim);
+    p.text(concat!(" Enter ok  Esc cancel  Bksp delete  v", env!("CARGO_PKG_VERSION")), Tone::Dim);
     m.show_panel(Surface::Menu, &p);
 }
 
@@ -123,19 +126,70 @@ pub(crate) fn done_is_private(f: Field) -> bool {
     matches!(f, Field::Bags | Field::Command | Field::Code | Field::Address | Field::PunchFriend | Field::PunchHost)
 }
 
-fn connection_tip(reason: &str) -> &'static str {
-    if reason.contains("wrong session code") { "Match the session code" }
+pub(crate) fn connection_tip(reason: &str) -> &'static str {
+    if reason.contains("host has codes off") { "Clear your session code" }
+    else if reason.contains("host requires a code") { "Enter the host's code" }
+    else if reason.contains("wrong session code") { "Same code or both Off" }
     else if reason.contains("protocol") { "Use the same mod build" }
     else if reason.contains("two players") { "Ask the host to free a spot" }
     else if reason.contains("busy") || reason.contains("denied") { "Change port in Advanced" }
     else if reason.contains("BC_") || reason.contains("Coordinator") || reason.contains("coordinator") { "Check private server setup" }
     else if reason.contains("IPv4") || reason.contains("can't find") { "Retype the full address" }
+    else if reason.contains("no answer") || reason.contains("No reply") { "Check host, IP and VPN" }
+    else if reason.contains("no welcome") || reason.contains("did not take") { "Ask host to reopen session" }
+    else if reason.contains("unreachable") || reason.contains("NAT") { "Check VPN or host port" }
+    else if reason.contains("socket") || reason.contains("UDP send") { "Check adapter and firewall" }
     else if reason.contains("ended the session") { "Ask your friend to host again" }
     else { "Check address and network" }
 }
 
 fn retry(address: String, punch: bool) -> Action {
     if punch { Action::JoinPunch { address } } else { Action::Join { address, code: None } }
+}
+
+fn copy_button(ui: &mut larp_mod_api::menu::Ui, label: &str, addr: std::net::SocketAddrV4) {
+    if ui.button_with(label, addr.to_string()) {
+        match crate::connect::copy(addr) {
+            Ok(()) => ui.status("Address copied", Tone::Good),
+            Err(why) => ui.status(why, Tone::Warn),
+        }
+    }
+}
+
+fn recent(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions: &mut Vec<Action>) {
+    let mut changed = false;
+    if ui.toggle("Remember hosts locally", &mut c.settings.remember) {
+        if !c.settings.remember { c.settings.recent.0.clear(); }
+        changed = true;
+    }
+    ui.info("Storage", "Plain text on this PC");
+    let mut forget = None;
+    for (i, &(addr, punch)) in c.settings.recent.0.iter().enumerate() {
+        let label = format!("Host {}  /  {}", i+1, if punch { "NAT" } else { "Direct" });
+        if ui.button_with(&label, format!("***.{}:{}", addr.ip().octets()[3], addr.port())) {
+            actions.push(retry(addr.to_string(), punch));
+        }
+        if ui.button(&format!("Forget host {}", i+1)) { forget = Some(i); }
+    }
+    if let Some(i) = forget {
+        c.settings.recent.0.remove(i);
+        changed = true;
+    }
+    if !c.settings.recent.0.is_empty() {
+        ui.submenu("Show and copy addresses", |ui| {
+            for (i, &(addr, _)) in c.settings.recent.0.iter().enumerate() {
+                copy_button(ui, &format!("Copy host {}", i+1), addr);
+            }
+        });
+        if ui.button("Clear history") {
+            c.settings.recent.0.clear();
+            changed = true;
+        }
+    }
+    if changed {
+        if c.settings.save(ui.m()) { ui.status("History updated", Tone::Good); }
+        else { ui.status("Save pending. Will retry.", Tone::Warn); }
+    }
 }
 
 pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions: &mut Vec<Action>, begin: &mut Option<Field>) {
@@ -154,14 +208,21 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 actions.push(Action::Host { port: None, code: None });
             }
             if ui.button("Join a friend") { *begin = Some(Field::Address); }
-            if let Some(last) = &c.settings.last_join
-                && !c.settings.last_punch && ui.button("Retry last address")
-            {
-                actions.push(retry(last.clone(), false));
+            if ui.button("Paste address and review") {
+                match crate::connect::read() {
+                    Ok(addr) => { c.pasted = Some(addr); *begin = Some(Field::Address); }
+                    Err(why) => ui.status(why, Tone::Warn),
+                }
             }
+            if let Some(&(last, punch)) = c.settings.recent.0.first()
+                && ui.button("Reconnect to last host")
+            {
+                actions.push(retry(last.to_string(), punch));
+            }
+            ui.submenu("Recent hosts", |ui| recent(ui, c, actions));
             if let Some(reason) = &c.connection_error {
                 ui.info("Try this", connection_tip(reason));
-                ui.submenu("Last connection error", |ui| {
+                ui.submenu("Details (may show IP)", |ui| {
                     let mut line = String::new();
                     for word in reason.split_whitespace().take(48) {
                         if line.len()+word.len()>38 && !line.is_empty() {
@@ -175,21 +236,26 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 });
             }
             ui.separator();
-            ui.toggle("Free Roam", &mut c.roam.enabled);
             if ui.button_with("Session code", if c.settings.code.is_empty() { "Off" } else { "Set" }) {
                 *begin = Some(Field::Code);
             }
-            ui.info("Both players", "Match these settings");
+            ui.info("Both players", "Match session codes");
         } else if let (Some(session), Some(v)) = (&c.session, &view) {
             let st = session.stats();
+            crate::compatibility::menu(ui, c, Some(v));
+            if connected || st.recovering {
+                ui.info("Link", st.quality(v.partner.as_ref()));
+            }
             if v.hosting && st.route.is_none() && st.punch_sent == 0 {
                 ui.submenu("Address to share", |ui| {
-                    ui.info("Send one row privately", "Include the full number");
+                    ui.info("Select to copy", "Share privately");
                     if ui.button("Refresh addresses") { c.adapters = None; }
                     let rows = c.adapters.get_or_insert_with(crate::adapters::addresses);
                     if rows.is_empty() { ui.info("No address found", "Check Wi-Fi or VPN"); }
-                    for (name, ip) in rows.iter() { ui.info(name, format!("{ip}:{}", v.port)); }
-                    if let Some(addr) = st.mapped { ui.info("Internet (STUN)", addr.to_string()); }
+                    for (name, ip) in rows.iter() {
+                        copy_button(ui, name, std::net::SocketAddrV4::new(*ip, v.port));
+                    }
+                    if let Some(std::net::SocketAddr::V4(addr)) = st.mapped { copy_button(ui, "Internet (STUN)", addr); }
                 });
                 if !connected { ui.info("Your friend selects", "Join a friend"); }
             }
@@ -200,15 +266,18 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 ui.info("Pairing", st.coordinator.unwrap_or("Starting"));
             }
             if v.status == Status::Connecting && let Some(t) = st.retry_started {
-                ui.info("Time remaining", format!("{} seconds", st.retry_limit_secs.saturating_sub(t.elapsed().as_secs())));
+                ui.info("Progress", if st.closed_replies > 0 { "Port unreachable" }
+                    else if st.hello_attempts == 0 { "Preparing connection" }
+                    else if st.recovering { "Asking host to rejoin" } else { "Waiting for host" });
+                ui.info("Attempts", format!("{}  /  {}s left", st.hello_attempts, st.retry_limit_secs.saturating_sub(t.elapsed().as_secs())));
             }
-            ui.info("Mode", if c.roam.enabled { "Free Roam" } else { "Classic" });
+            ui.info("Mode", "Free Roam");
             if ui.button(if v.status == Status::Connecting { "Cancel" } else { "Disconnect" }) { actions.push(Action::Leave); }
         }
         ui.submenu("How to play together", |ui| {
             ui.info("Same house", "Use the same network");
             ui.info("Different houses", "Try Radmin VPN together");
-            ui.info("Both players", "Match Free Roam and code");
+            ui.info("Both players", "Match session codes");
             ui.info("One player", "Host a session");
             ui.info("Host", "Open Address to share");
             ui.info("Use the row for", "Wi-Fi, Ethernet or Radmin");
@@ -232,9 +301,9 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                     ui.info("STUN mapping", mapping);
                     if let Some(addr) = st.mapped { ui.info("Observed IPv4", addr.to_string()); }
                 }
-                if let Some(j) = st.jitter_ms { ui.info("RTT variation", format!("{j:.1} ms")); }
+                if let Some(j) = st.jitter_ms.filter(|_| st.live_rtt().is_some()) { ui.info("RTT variation", format!("{j:.1} ms")); }
                 if st.timeouts + st.peer_restarts > 0 {
-                    ui.info("Recovery", if st.recovering { "Waiting for peer" } else { "Connected" });
+                    ui.info("Recovery", if st.recovering { "Waiting for peer" } else if connected { "Connected" } else { "Idle" });
                     ui.info("Recovered / interruptions", format!("{} / {}", st.recoveries, st.timeouts + st.peer_restarts));
                 }
                 if st.refreshes > 0 { ui.info("Handshake refreshes", st.refreshes.to_string()); }
@@ -251,7 +320,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 }
                 if session.send_errors()>0 { ui.info("UDP send errors",session.send_errors().to_string()); }
                 if st.refused>0 { ui.info("Rejected joins",st.refused.to_string()); }
-                ui.info("Story guard", if !c.roam.enabled { "Off" } else if crate::vicehook::active() { "Leave on detection" } else { "Block known starts" });
+                ui.info("Story guard", if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" } else { "Block known starts" });
                 if ui.button("Disconnect") { actions.push(Action::Leave); }
                 return;
             }
@@ -263,8 +332,9 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             ui.info("NAT punch", "Both enter public addresses");
             if ui.button("Host with NAT punch") { *begin = Some(Field::PunchFriend); }
             if ui.button("Join with NAT punch") { *begin = Some(Field::PunchHost); }
-            if c.settings.last_punch && let Some(last) = &c.settings.last_join && ui.button("Retry NAT punch") {
-                actions.push(retry(last.clone(), true));
+            if let Some((last, _)) = c.settings.recent.0.iter().find(|(_, punch)| *punch)
+                && ui.button("Retry NAT punch") {
+                actions.push(retry(last.to_string(), true));
             }
             ui.separator();
             ui.info("Private pairing", "Requires a coordinator");
@@ -288,6 +358,29 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         }
         ui.info("Auto", "Uses your current protagonist");
         ui.separator();
+        ui.submenu("Interface", |ui| {
+            use crate::settings::Interface;
+            let mut prefs = c.settings.interface;
+            if crate::vicehook::active() {
+                ui.number("Menu size (%)", &mut prefs.menu_percent, 75, 125, 5);
+                ui.number("Partner tag size (%)", &mut prefs.tag_percent, 75, 125, 5);
+                if crate::vicehook::supports_themes() {
+                    ui.toggle("Basic overlay", &mut prefs.basic_overlay);
+                    if prefs.basic_overlay {
+                        ui.info("Capture fallback", "Themes paused");
+                    } else {
+                        ui.choice("Theme", &mut prefs.theme, &Interface::THEMES);
+                    }
+                }
+                ui.info("Long menus", "Fit to screen");
+            } else {
+                ui.info("Size and theme", "Managed by Larp");
+            }
+            ui.toggle("Co-op notifications", &mut prefs.notifications);
+            if !prefs.notifications { ui.info("Pop-ups muted", "Includes warnings"); }
+            if ui.button("Restore interface defaults") { prefs = Interface::DEFAULT; }
+            if prefs != c.settings.interface { actions.push(Action::Interface(prefs)); }
+        });
         let mut hud = c.settings.hud;
         if ui.toggle("Partner HUD and map", &mut hud) {
             actions.push(Action::Hud(hud));
@@ -295,10 +388,6 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         ui.info("Overhead tag", if crate::vicehook::active() { "Visible up to 120 m" } else { "Panel fallback" });
     });
     ui.submenu("Session rules", |ui| {
-        let mut follow = c.settings.world_sync;
-        if ui.toggle("Follow the host's time and weather", &mut follow) {
-            actions.push(Action::WorldSync(follow));
-        }
         if let Some(v) = view.as_ref().filter(|v| !v.hosting) {
             let r = rules_now(c, v);
             ui.info("Rules", "Controlled by host");
@@ -327,7 +416,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
     });
     ui.submenu("Partner actions", |ui| {
         if !connected { ui.info("Partner", "Waiting for connection"); }
-        if connected && c.roam.enabled {
+        if connected {
             ui.submenu("Loot and fencing", |ui| {
                 let own = c.team.loot.mine;
                 ui.info("My bags", format!("{} worth ${}", own.bags, own.value));
@@ -348,20 +437,16 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         }
         if connected && ui.button("Go to partner") { actions.push(Action::GoToPartner); }
         for f in c.features.all() {
-            if !f.experimental() {
+            if !f.experimental() && f.free_roam() {
                 f.menu(ui, connected);
             }
         }
     });
     ui.submenu("Diagnostics", |ui| {
+        crate::compatibility::menu(ui, c, view.as_ref());
         ui.submenu("Recovery and feedback", |ui| {
-            if connected && c.roam.enabled {
-                if c.roam.allows(crate::roam::PLAYER) && ui.button("Refresh partner on foot") {
-                    c.roam.refresh_partner = true;
-                }
-                if c.roam.sharing_nearby() && ui.button("Resync nearby world") {
-                    c.roam.resync = true;
-                }
+            if connected {
+                ui.submenu("Resync tools", |ui| c.roam.recovery.menu(ui));
                 ui.info("World refresh requests", c.features.crowd.repairs.to_string());
                 ui.info("Suppressed hits", c.roam.suppressed.to_string());
                 ui.info("Site records", c.features.objects.site_count().to_string());
@@ -372,27 +457,32 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         });
         ui.info("Session", status_short(c));
         if let Some(reason) = &c.last_disconnect {
-            ui.info("Last disconnect", reason.clone());
+            ui.info("Last disconnect", if matches!(reason.as_str(), "connection lost" | "left the session" | "ended the session" | "you ended the session" | "reconnected" | "host restarted") { reason.as_str() } else { connection_tip(reason) });
         }
         if let Some(session) = &c.session {
             let stats = session.stats();
             let secs = c.session_started.map_or(0, |t| t.elapsed().as_secs());
             ui.info("Duration", format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60));
             ui.info("Sync", c.monitor.label());
-            ui.info("Recoveries", c.monitor.recoveries.to_string());
+            ui.info("Live state recoveries", c.monitor.recoveries.to_string());
             ui.info("Warnings", c.monitor.warnings.to_string());
             ui.info("Position error", c.monitor.error.map_or_else(|| "Unavailable".to_string(), |e| format!("{e:.1} m")));
             ui.separator();
             ui.submenu("Network", |ui| {
+                ui.info("Link", stats.quality(view.as_ref().and_then(|v| v.partner.as_ref())));
+                ui.info("Recent state gaps", stats.recent_gap_pct.map_or_else(|| "Measuring".to_string(), |p| format!("{p:.1}%")));
+                ui.info("State stalls", stats.state_stalls.to_string());
+                if let Some(t) = stats.last_state_gap { ui.info("Last state gap", format!("{:.1} s", t.as_secs_f32())); }
+                if let Some(t) = stats.last_rejoin { ui.info("Last rejoin", format!("{} ms", t.as_millis())); }
                 if let Some(p) = view.as_ref().and_then(|v| v.partner.as_ref()) {
                     ui.info("Partner version", p.version.clone());
                     ui.info("Latest state", p.state_age.map_or_else(|| "Waiting".to_string(), |a| format!("{} ms", a.as_millis())));
                     ui.info("Last packet", format!("{} ms ago", p.heard_ago.as_millis()));
-                    ui.info("Round trip", stats.rtt_avg_ms.map_or_else(|| "Measuring".to_string(), |v| format!("{v:.0} ms avg")));
+                    ui.info("Round trip", stats.live_rtt().map_or_else(|| "Measuring".to_string(), |v| format!("{v:.0} ms avg")));
                 }
                 ui.info("Route", stats.route.unwrap_or("Direct UDP"));
-                ui.info("State gaps", crate::summary::lost_percent(&stats).map_or_else(|| "Waiting".into(), |p| format!("{p:.1}%")));
-                if let Some(j) = stats.jitter_ms { ui.info("RTT variation", format!("{j:.1} ms")); }
+                ui.info("Session state gaps", crate::summary::lost_percent(&stats).map_or_else(|| "Waiting".into(), |p| format!("{p:.1}%")));
+                if let Some(j) = stats.jitter_ms.filter(|_| stats.live_rtt().is_some()) { ui.info("RTT variation", format!("{j:.1} ms")); }
                 ui.info("Timeouts / restarts", format!("{} / {}",stats.timeouts,stats.peer_restarts));
                 ui.info("Recovered links", stats.recoveries.to_string());
                 ui.info("Discovery send errors", (stats.registration_errors + stats.discovery_errors).to_string());
@@ -403,18 +493,26 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 if let Some(id) = stats.session_id { ui.info("Session ID", format!("{id:016x}")); }
             });
             ui.submenu("World sync", |ui| {
-                if c.roam.enabled {
-                    ui.info("Free Roam", c.roam.phase.label());
-                    ui.info("Story guard", if !c.roam.guard_story { "Inactive" }
-                        else if crate::vicehook::active() { "Leave on detection" }
-                        else { "Block known starts" });
-                    let channels = if c.roam.sharing_nearby() { c.roam.channels } else { 0 };
-                    ui.info("Objects and pickups", on_off(channels & crate::roam::PROPS != 0));
-                    ui.info("Doors and gates", on_off(channels & crate::roam::DOORS != 0));
-                    ui.info("Combat", on_off(c.roam.combat()));
-                    ui.info("Robbery sites", on_off(channels & crate::roam::PROPS != 0 && channels & crate::roam::SITES != 0));
-                    ui.info("Loot link", on_off(c.team.loot.ready));
-                } else { ui.info("Mode", "Classic"); }
+                ui.info("Free Roam", c.roam.phase.label());
+                ui.info("Partner here", c.monitor.label());
+                ui.info("Character", c.partner.lifecycle());
+                ui.info("Vehicle", c.partner.car_status());
+                ui.info("Character refreshes", c.partner.counts.repairs.to_string());
+                ui.info("Lost entities", c.partner.counts.vanished.to_string());
+                ui.info("You on their PC", c.roam.remote_status());
+                ui.info("Outfits", if !c.features.appearance.enabled { "Off locally" }
+                    else if !crate::vicehook::style_available() { "Unavailable" }
+                    else if c.roam.allows(crate::roam::APPEARANCE) { "Negotiated" }
+                    else { "Waiting for peer" });
+                ui.info("Story guard", if !c.roam.guard_story { "Inactive" }
+                    else if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" }
+                    else { "Block known starts" });
+                let channels = if c.roam.sharing_nearby() { c.roam.channels } else { 0 };
+                ui.info("Objects and pickups", on_off(channels & crate::roam::PROPS != 0));
+                ui.info("Doors and gates", on_off(channels & crate::roam::DOORS != 0));
+                ui.info("Combat", on_off(c.roam.combat()));
+                ui.info("Robbery sites", on_off(channels & crate::roam::PROPS != 0 && channels & crate::roam::SITES != 0));
+                ui.info("Loot link", on_off(c.team.loot.ready));
             });
         }
         if ui.button_with("Mark a bug moment", key_name(c.settings.mark_key)) {
@@ -427,16 +525,35 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             for &(label, bit) in crate::roam::OPTIONS {
                 if c.session.is_none() {
                     let mut on = c.roam.disabled & bit == 0;
-                    if ui.toggle(label, &mut on) { c.roam.disabled ^= bit; }
+                    if ui.toggle(label, &mut on) {
+                        actions.push(Action::SyncDisabled(c.roam.disabled ^ bit));
+                    }
                 } else {
                     ui.info(label, on_off(c.roam.channels & bit != 0));
                 }
             }
             if c.session.is_none() {
+                if ui.button("Restore sync defaults") { actions.push(Action::SyncDefaults); }
                 ui.toggle("Automatic fence credits", &mut c.roam.payments);
             } else {
                 ui.info("Automatic fence credits", on_off(c.team.payments));
             }
+            ui.submenu("Environment", |ui| {
+                let mut follow = c.settings.world_sync;
+                if ui.toggle("Follow the host's time and weather", &mut follow) {
+                    actions.push(Action::WorldSync(follow));
+                }
+                let mut air = c.settings.air_sync;
+                if ui.toggle("Follow the host's rain and wind", &mut air) {
+                    actions.push(Action::AirSync(air));
+                }
+                if !follow { ui.info("Rain and wind", "Requires time and weather"); }
+                crate::feature::Feature::menu(&mut c.features.objects, ui, connected);
+            });
+            crate::feature::Feature::menu(&mut c.features.appearance, ui, connected);
+            ui.submenu("Street details", |ui| {
+                crate::feature::Feature::menu(&mut c.features.crowd, ui, connected);
+            });
         });
         if c.session.is_some() && let Some(state) = &c.me_state {
             ui.submenu("Weapon sync", |ui| {
@@ -463,19 +580,6 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         if ui.button("Type a command...") {
             *begin = Some(Field::Command);
         }
-        let features = &mut c.features;
-        let mut air = c.settings.air_sync;
-        ui.submenu("Experimental features", |ui| {
-            ui.info("Note", "May stutter or crash");
-            if ui.toggle("Follow the host's rain and wind", &mut air) {
-                actions.push(Action::AirSync(air));
-            }
-            for f in features.all() {
-                if f.experimental() {
-                    f.menu(ui, connected);
-                }
-            }
-        });
         let settings = &c.settings;
         ui.submenu("Settings and controls", |ui| {
             let mut port = i32::from(settings.port);
@@ -571,7 +675,7 @@ pub(crate) fn status_short(c: &Coop) -> String {
             Status::Connecting if c.held_since.is_some() => "Reconnecting".into(),
             Status::Connecting => "Joining...".into(),
             Status::Connected => if v.hosting { "Connected  /  Host" } else { "Connected  /  Guest" }.into(),
-            Status::Closed(why) => why,
+            Status::Closed(why) => connection_tip(&why).into(),
         },
     }
 }
@@ -582,10 +686,13 @@ mod tests {
 
     #[test]
     fn connection_guidance_matches_common_failures() {
-        assert_eq!(connection_tip("the host refused: wrong session code"), "Match the session code");
+        assert_eq!(connection_tip("wrong session code (host has codes off)"), "Clear your session code");
+        assert_eq!(connection_tip("wrong session code (host requires a code)"), "Enter the host's code");
+        assert_eq!(connection_tip("the host refused: wrong session code"), "Same code or both Off");
         assert_eq!(connection_tip("the host runs v (protocol 8)"), "Use the same mod build");
         assert_eq!(connection_tip("UDP 30140 busy"), "Change port in Advanced");
-        assert_eq!(connection_tip("No reply"), "Check address and network");
+        assert_eq!(connection_tip("No reply"), "Check host, IP and VPN");
+        assert_eq!(connection_tip("no answer from 1.2.3.4"), "Check host, IP and VPN");
     }
 
     #[test]

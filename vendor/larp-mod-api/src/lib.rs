@@ -405,6 +405,8 @@ impl Result4 {
 pub struct Mod {
     api: &'static Api,
     name: std::sync::Arc<CString>,
+    // Local to this plugin and its handles. No change to the host ABI.
+    notifications: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn cstring(text: &str) -> CString {
@@ -417,7 +419,11 @@ impl Mod {
         if api.version < VERSION || (api.size as usize) < std::mem::size_of::<Api>() {
             return None;
         }
-        Some(Mod { api, name: std::sync::Arc::new(cstring(name)) })
+        Some(Mod {
+            api,
+            name: std::sync::Arc::new(cstring(name)),
+            notifications: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -543,8 +549,14 @@ impl Mod {
         buf[..n.min(buf.len())].iter().filter_map(|&c| char::from_u32(c)).collect()
     }
 
+    /// Enable or mute future notices from this mod, including cloned callback handles.
+    pub fn set_notifications(&self, enabled: bool) {
+        self.notifications.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// A notice at the bottom of the screen for `ms` milliseconds.
     pub fn notify(&self, text: &str, ms: u32) {
+        if !self.notifications.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let text = cstring(text);
         (self.api.notify)(text.as_ptr(), ms);
     }

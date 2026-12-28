@@ -2,7 +2,7 @@
 //! what each player does, frame timing, the link's numbers, marks and
 //! dumps.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use coop_net::{NetStats, PROTOCOL, PlayerState, Session};
 use larp_mod_api::{Mod, Vector3, game};
@@ -22,10 +22,34 @@ pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
         c.features.objects.site_count(), c.team.balance_changes, c.team.loot.ready,
         c.team.loot.mine.deposit > 0,
     );
+    data.push_str(&format!("replica_on_peer={}\nmission_guard={:?}\nappearance_negotiated={}\n",
+        c.roam.remote_status(), c.roam.local_guard, c.roam.allows(crate::roam::APPEARANCE)));
+    data.push_str(&format!("manual_requests={}\nmanual_skipped={}\n",
+        c.roam.recovery.accepted, c.roam.recovery.skipped));
+    data.push_str(&format!("sync_budget={}\n", c.budget.summary()));
+    if let Some(n) = c.missing_natives { data.push_str(&format!("missing_natives={n}\n")); }
+    let counts = &c.partner.counts;
+    data.push_str(&format!("replica_phase={}\nvehicle_phase={}\ncharacter_spawns={}\nvehicle_spawns={}\ncharacter_refreshes={}\nvanished={}\nvehicles_retained={}\n",
+        c.partner.lifecycle(), c.partner.car_status(), counts.ped_spawns, counts.car_spawns,
+        counts.repairs, counts.vanished, counts.retained));
     if let Some(session) = &c.session {
-        data.push_str(&network_summary(&session.stats(), session.send_errors()));
+        let stats = session.stats();
+        let view = session.view();
+        data.push_str(&format!("link_quality={}\n", stats.quality(view.partner.as_ref())));
+        if let Some(p) = &view.partner {
+            data.push_str("compatibility_scope=current\n");
+            data.push_str(&crate::compatibility::Report::read(c, p, view.hosting).export());
+        } else if let Some(last) = &c.last_compatibility {
+            data.push_str("compatibility_scope=last_sample\n");
+            data.push_str(&last.export());
+        }
+        data.push_str(&network_summary(&stats, session.send_errors()));
     } else if let Some(previous) = &c.last_network {
         data.push_str(previous);
+        if let Some(last) = &c.last_compatibility {
+            data.push_str("compatibility_scope=last_sample\n");
+            data.push_str(&last.export());
+        }
     }
     std::fs::write(path, data).map_err(|_| "Could not write diagnostics")?;
     Ok("Saved bc_coop_diagnostics.txt in logs".into())
@@ -33,7 +57,9 @@ pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
 
 // Never include endpoint addresses, session IDs, player names or free-text errors.
 pub(crate) fn network_summary(st: &NetStats, errors: u64) -> String {
-    format!("network={}\nhello_attempts={}\nprobes_out={}\nprobes_in={}\nunreachable={}\ntimeouts={}\npeer_restarts={}\n",
+    let ms = |d: Option<Duration>| d.map_or_else(|| "none".to_owned(), |t| t.as_millis().to_string());
+    format!("state_stalls={}\nlast_state_gap_ms={}\nlast_rejoin_ms={}\nnetwork={}\nhello_attempts={}\nprobes_out={}\nprobes_in={}\nunreachable={}\ntimeouts={}\npeer_restarts={}\n",
+        st.state_stalls, ms(st.last_state_gap), ms(st.last_rejoin),
         stats_line(st, errors), st.hello_attempts, st.punch_sent, st.punch_received, st.closed_replies, st.timeouts, st.peer_restarts)
 }
 
@@ -167,7 +193,8 @@ pub(crate) fn drain_trace(s: &Session) {
 pub(crate) fn stats_line(st: &NetStats, send_errors: u64) -> String {
     let ms = |v: Option<f32>| v.map_or("?".into(), |v| format!("{v:.1}"));
     format!(
-        "route {} ({} changes), coordinator {}, mapping {}, control errors {}/{}, dropped frames {}, RTT variation {} ms, refreshes {}, recovered {}/{}; rtt {} ms (avg {}, worst {:.1}); sent {} ({} B, {send_errors} refused by Windows); received {} ({} B); their states {} (missed {}, late {}, impossible {}); bad {}, foreign {}, refused hellos {}; pings {}/pongs {}",
+        "recent state gaps {}, route {} ({} changes), coordinator {}, mapping {}, control errors {}/{}, dropped frames {}, RTT variation {} ms, refreshes {}, recovered {}/{}; rtt {} ms (avg {}, worst {:.1}); sent {} ({} B, {send_errors} refused by Windows); received {} ({} B); their states {} (missed {}, late {}, impossible {}); bad {}, foreign {}, refused hellos {}; pings {}/pongs {}",
+        st.recent_gap_pct.map_or_else(|| "measuring".to_string(), |p| format!("{p:.1}%")),
         st.route.unwrap_or("direct"), st.route_changes, st.coordinator.unwrap_or("off"), st.mapping.unwrap_or("off"),
         st.registration_errors, st.discovery_errors, st.discarded_frames, ms(st.jitter_ms), st.refreshes, st.recoveries, st.timeouts + st.peer_restarts,
         ms(st.rtt_last_ms),
@@ -258,6 +285,7 @@ pub(crate) fn dump(m: &Mod, c: &Coop) -> String {
         out.push(format!("link: {:?}, hosting {}, port {}, session {:?}", v.status, v.hosting, v.port, s.stats().session_id.map(|i| format!("{i:016x}"))));
         out.push(format!("net: {}", stats_line(&s.stats(), s.send_errors())));
         if let Some(p) = &v.partner {
+            out.push(crate::compatibility::Report::read(c, p, v.hosting).export());
             out.push(format!(
                 "partner: {} ({:?}) at {}, heard {:.2} s ago, state #{:?} {:.2} s old",
                 p.name,
@@ -318,7 +346,7 @@ pub(crate) fn snapshot(m: &Mod, c: &mut Coop, partner: Option<&coop_net::Partner
     if c.last_stats.is_none_or(|t| t.elapsed() >= STATS_EVERY) {
         let secs = c.last_stats.map_or(STATS_EVERY.as_secs_f32(), |t| t.elapsed().as_secs_f32()).max(0.001);
         c.last_stats = Some(Instant::now());
-        dlog!(Debug, "perf", "{}", c.perf.report());
+        dlog!(Debug, "perf", "{} | session {}", c.perf.report(), c.budget.summary());
         if let Some(s) = &c.session {
             let st = s.stats();
             let b = &c.stats_before;

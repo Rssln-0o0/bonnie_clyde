@@ -35,6 +35,7 @@ const REPEAT_EVERY: u32 = 4;
 /// The menu's state between ticks.
 pub struct Menu {
     title: String,
+    footer: Option<&'static str>,
     columns: u16,
     key: u32,
     open: bool,
@@ -71,6 +72,7 @@ impl Menu {
     pub fn new(title: impl Into<String>) -> Self {
         Menu {
             title: title.into(),
+            footer: None,
             columns: 36,
             key: vk::F6,
             open: false,
@@ -80,6 +82,11 @@ impl Menu {
             captured: false,
             status: None,
         }
+    }
+
+    pub fn footer(mut self, text: &'static str) -> Self {
+        self.footer = Some(text);
+        self
     }
 
     /// The key that opens and closes the menu (a virtual-key code).
@@ -275,7 +282,11 @@ impl Menu {
             }
         }
         p.rule();
-        p.text(" Enter ok  Bksp back  </> change", Tone::Dim);
+        if let Some(version) = self.footer {
+            p.text(format!(" Enter ok  Bksp back  </> change  {version}"), Tone::Dim);
+        } else {
+            p.text(" Enter ok  Bksp back  </> change", Tone::Dim);
+        }
         p
     }
 }
@@ -456,6 +467,7 @@ mod tests {
         pressed: Vec<u32>,
         tick: u64,
         captured: bool,
+        notices: usize,
         /// The menu surface's rows as text, or none when hidden.
         shown: Option<Vec<String>>,
     }
@@ -503,7 +515,24 @@ mod tests {
     extern "C" fn hide_panel(_: u32) {
         FAKE.with(|f| f.borrow_mut().shown = None);
     }
-    extern "C" fn notify(_: *const c_char, _: u32) {}
+    extern "C" fn notify(_: *const c_char, _: u32) {
+        FAKE.with(|f| f.borrow_mut().notices += 1);
+    }
+
+    #[test]
+    fn notification_setting_follows_callbacks_but_isolated_per_mod() {
+        let m = Mod::new(&API, "test").unwrap();
+        let callback = m.clone();
+        let other = Mod::new(&API, "other").unwrap();
+        callback.notify("visible", 1000);
+        m.set_notifications(false);
+        callback.notify("hidden", 1000);
+        other.notify("visible", 1000);
+        assert_eq!(FAKE.with(|f| f.borrow().notices), 2);
+        callback.set_notifications(true);
+        m.notify("visible", 1000);
+        assert_eq!(FAKE.with(|f| f.borrow().notices), 3);
+    }
     extern "C" fn capture_input(on: bool) {
         FAKE.with(|f| f.borrow_mut().captured = on);
     }

@@ -1,4 +1,4 @@
-//! Fires and flying projectiles (off by default, experimental: `objects
+//! Fires and flying projectiles (enabled in Free Roam, experimental: `objects
 //! fires on`).
 //!
 //! **The host** lists, every 250 ms, the fires round each player
@@ -59,7 +59,7 @@ macro_rules! nat {
 /// How often fires and projectiles are listed.
 const EVERY: Duration = Duration::from_millis(250);
 /// How far round a player fires are listed (m).
-const FIRE_RADIUS: f32 = 60.0;
+pub(super) const FIRE_RADIUS: f32 = 60.0;
 /// The points round a player `GET_CLOSEST_FIRE_POS` is asked from, besides
 /// the player: eight ways at each of these distances (m).
 const FIRE_RINGS: [f32; 2] = [20.0, 42.0];
@@ -503,7 +503,7 @@ struct Counts {
 
 #[derive(Default)]
 pub struct Hazards {
-    /// This player's switch (kept as `objects_hazards`); off by default.
+    /// This player's switch (kept as `objects_hazards`); enabled by the Free Roam profile.
     pub on: bool,
     fires_broken: Option<String>,
     starter_broken: Option<String>,
@@ -722,7 +722,11 @@ impl Hazards {
 
     // ---- The host.
 
-    pub fn host_step(&mut self, m: &Mod, f: &Frame, anchors: &[Vector3], now: Instant) {
+    pub(super) fn due(&self, now: Instant) -> bool {
+        self.on && self.last.is_none_or(|t| now.saturating_duration_since(t) >= EVERY)
+    }
+
+    pub fn host_step(&mut self, m: &Mod, f: &Frame, anchors: &[Vector3], now: Instant, scan: bool) {
         // Fires started for the guest burn out by the clock.
         for (pos, scale) in self.made.due(now) {
             self.put_out(m, pos, scale);
@@ -740,9 +744,7 @@ impl Hazards {
             }
             return;
         }
-        if self.last.is_some_and(|t| now.saturating_duration_since(t) < EVERY) {
-            return;
-        }
+        if !scan { return; }
         self.last = Some(now);
         if self.starter() {
             self.check_started(m, now);
@@ -823,6 +825,11 @@ impl Hazards {
         }
         for (_, list) in rounds {
             for h in list {
+                // Host probes around both players. Ignore unrelated locations.
+                if !super::near_source(f.me_state.map(|s| s.pos), h.pos, FIRE_RADIUS)
+                    && !super::near_source(f.them.map(|s| s.pos), h.pos, FIRE_RADIUS) {
+                    continue;
+                }
                 if h.kind == hazard::PROJECTILE {
                     if self.heard_proj.insert(h.id, now).is_none() {
                         self.counts.projectiles_heard += 1;
@@ -927,6 +934,7 @@ impl Hazards {
         for (pos, scale) in self.made.drain() {
             self.put_out(m, pos, scale);
         }
+        self.rounds_out = false;
         self.asked_at = BoomBook::default();
         self.checks.pending.clear();
         self.last = None;

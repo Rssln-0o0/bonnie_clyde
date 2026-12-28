@@ -1,4 +1,4 @@
-# Optional internet assistance for v0.2.5
+# Optional internet assistance
 
 Ordinary Host, Join and NAT punch still work without external services. Assisted pairing requires compatible builds on both PCs. Gameplay stays on protocol 10. The assisted transport adds its own envelope, so an ordinary Join cannot connect to an assisted host.
 
@@ -30,12 +30,12 @@ Select **Connect → Advanced → Host with STUN** or run `mod coop discover`. T
 
 The client checks the response source, transaction ID and IPv4 XOR-MAPPED-ADDRESS using [RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2). It tries four times and refreshes after 45 seconds. No reply means the mapping is unknown. Comparing two observations does not classify firewall filtering or implement all [RFC 5780 behavior tests](https://www.rfc-editor.org/rfc/rfc5780.html#section-4.3). STUN is optional during coordinated pairing and never redirects gameplay.
 
-## Set up one private pair
+## Set up the private service
 
 1. Run `bc_pair` on a trusted, reachable machine with a dedicated UDP port. Allow only that port for the service. The example uses UDP 30141. Build from the repository with `cargo build --release --locked -p coop-net --bin bc_pair` or use the packaged helper.
-2. Generate a fresh random key once on the service machine. Keep it private and transfer it to the two players through a trusted channel. The service uses one key for one pair. Use separate instances, ports and keys for other pairs.
+2. Generate a fresh random key once on the service machine. Keep it private and transfer it to the two players through a trusted channel. Use separate keys and service instances for different pairs. Keep it out of public chat, bug reports and screenshots.
 3. Set the same key on each PC. Set the coordinator to the service machine's reachable IPv4 address and port. Keep all three clocks within 30 seconds of each other.
-4. Select **Connect → Advanced → Host via coordinator** on one PC and **Join via coordinator** on the other. Console equivalents are `mod coop pair host` and `mod coop pair join`. The ordinary session code must still match. To retry pairing, select the same assisted action again. Use **Retry last address** for ordinary joins only.
+4. Select **Connect → Advanced → Host via coordinator** on one PC and **Join via coordinator** on the other. Console equivalents are `mod coop pair host` and `mod coop pair join`. The ordinary session code must match. To retry pairing, select the same assisted action again. Use **Retry last address** for ordinary joins only.
 5. End the session with Disconnect. Stop the helper with Ctrl+C when finished.
 
 Service, in PowerShell in the helper directory

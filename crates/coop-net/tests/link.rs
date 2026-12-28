@@ -56,11 +56,14 @@ fn pair(code_host: &str, code_guest: &str) -> (Session, Session) {
 fn a_guest_joins_and_both_sides_know_each_other() {
     let (host, guest) = pair("abc", "abc");
     assert!(until(|| host.view().status == Status::Connected && guest.view().status == Status::Connected));
-    let h = host.view().partner.unwrap();
+    let (view, events) = host.view_and_events();
+    let h = view.partner.unwrap();
     let g = guest.view().partner.unwrap();
     assert_eq!((h.name.as_str(), h.role), ("Gus", Some(Role::Lucia)));
     assert_eq!((g.name.as_str(), g.role), ("Hana", Some(Role::Jason)));
-    assert!(host.events().contains(&Event::Joined { name: "Gus".into(), role: Some(Role::Lucia) }));
+    let joined = Event::Joined { name: "Gus".into(), role: Some(Role::Lucia) };
+    assert!(events.contains(&joined));
+    assert!(!host.events().contains(&joined));
     assert!(guest.events().contains(&Event::Joined { name: "Hana".into(), role: Some(Role::Jason) }));
     assert!(!guest.stats().recovering);
     assert_eq!(guest.stats().recoveries, 0);
@@ -92,10 +95,12 @@ fn states_go_both_ways_and_the_world_only_from_the_host() {
         rules,
         ..WorldState::default()
     };
+    assert!(guest.view().partner.unwrap().world_age.is_none());
     host.send_world(&noon);
     assert!(until(
         || guest.view().partner.and_then(|p| p.world) == Some(noon)
     ));
+    let first_age = guest.view().partner.unwrap().world_age.unwrap();
     guest.send_world(&WorldState {
         hour: 3,
         minute: 0,
@@ -106,6 +111,8 @@ fn states_go_both_ways_and_the_world_only_from_the_host() {
     });
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(host.view().partner.unwrap().world, None);
+    assert!(host.view().partner.unwrap().world_age.is_none());
+    assert!(guest.view().partner.unwrap().world_age.unwrap() >= first_age);
 }
 
 #[test]
@@ -181,6 +188,21 @@ fn an_impossible_payout_from_a_bad_peer_is_dropped() {
     raw.send_to(&encode(&Msg::Hit { id: 2, amount: 1_000_000, weapon: 0 }), at(host.port())).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(host.events(), vec![]);
+}
+
+#[test]
+fn code_mismatch_identifies_which_side_has_codes_off() {
+    for (ours, theirs, reason) in [
+        ("", "private-value", "host has codes off"),
+        ("private-value", "", "host requires a code"),
+    ] {
+        let (host, guest) = pair(ours, theirs);
+        assert!(until(|| matches!(guest.view().status, Status::Closed(_))));
+        let Status::Closed(why) = guest.view().status else { unreachable!() };
+        assert!(why.contains(reason), "{why}");
+        assert!(!why.contains("private-value"));
+        assert_eq!(host.view().status, Status::Waiting);
+    }
 }
 
 #[test]
@@ -269,6 +291,8 @@ fn a_guest_whose_game_restarted_can_come_back_from_a_new_port() {
     assert!(until(|| again.view().status == Status::Connected));
     assert_ne!(host.view().partner.unwrap().addr.port(), old_port);
     assert!(host.events().iter().any(|e| matches!(e, Event::Left { reason, .. } if reason == "reconnected")));
+    assert_eq!(host.stats().peer_restarts + host.stats().timeouts, 1);
+    assert_eq!(host.stats().recoveries, 1);
     drop(old);
 }
 
@@ -496,6 +520,7 @@ fn a_guest_that_lost_its_host_keeps_asking_and_gets_back_in() {
     assert!(guest.events().contains(&Event::Joined { name: "Hana".into(), role: Some(Role::Jason) }));
     assert!(!guest.stats().recovering);
     assert_eq!(guest.stats().recoveries, 1);
+    assert!(guest.stats().last_rejoin.is_some());
 }
 
 #[test]
@@ -506,6 +531,7 @@ fn a_guest_that_lost_its_host_gives_up_after_reconnect_for() {
     assert!(until_polled(&[&host], || guest.view().status == Status::Connected));
     assert!(until(|| matches!(guest.view().status, Status::Closed(_))));
     assert!(guest.events().iter().any(|e| matches!(e, Event::Failed(why) if why.contains("did not take this end back"))));
+    assert!(!guest.stats().recovering);
 }
 
 #[test]
@@ -544,6 +570,55 @@ fn connected() -> (Session, Session) {
     host.events();
     guest.events();
     (host, guest)
+}
+
+#[test]
+fn compatibility_follows_each_peer_and_updates_without_rejoining() {
+    let (host, guest) = connected();
+    let a = coop_net::Compatibility { runtime: Some((0x0304, 123)), world: true, ..Default::default() };
+    let b = coop_net::Compatibility { air: true, ..Default::default() };
+    host.set_compatibility(a);
+    guest.set_compatibility(b);
+    assert!(until(|| guest.view().partner.unwrap().compatibility == Some(a)
+        && host.view().partner.unwrap().compatibility == Some(b)));
+    guest.set_compatibility(a);
+    assert!(until(|| host.view().partner.unwrap().compatibility == Some(a)));
+    assert_eq!(host.stats().recoveries, 0);
+}
+
+#[test]
+fn snapshot_requests_work_both_ways_without_changing_roster_authority() {
+    let (host, guest) = connected();
+    assert!(!host.request_refresh());
+    assert!(!guest.request_snapshots(false, false));
+    assert!(host.request_snapshots(true, false));
+    assert!(guest.request_snapshots(false, true));
+    assert!(until(|| host.events().contains(&Event::Snapshots { styles: false, world: true })));
+    assert!(until(|| guest.events().contains(&Event::Snapshots { styles: true, world: false })));
+}
+
+#[test]
+fn actions_do_not_create_missing_state_numbers() {
+    let (host, guest) = connected();
+    let state = PlayerState::default();
+    let first = guest.send_state(&state).unwrap();
+    assert!(until(|| host.view().partner.unwrap().state_seq == Some(first)));
+    assert!(guest.request_refresh());
+    assert!(guest.send_hit(1, 0));
+    let second = guest.send_state(&state).unwrap();
+    assert_eq!(second, first.wrapping_add(1));
+    assert!(until(|| host.view().partner.unwrap().state_seq == Some(second)));
+    assert_eq!(host.stats().states_missed, 0);
+}
+
+#[test]
+fn intentional_leave_does_not_start_recovery() {
+    let (host, mut guest) = connected();
+    guest.close();
+    assert!(until(|| host.view().status == Status::Waiting));
+    assert!(!host.stats().recovering);
+    assert_eq!(host.stats().recoveries, 0);
+    assert_eq!(host.stats().timeouts, 0);
 }
 
 #[test]

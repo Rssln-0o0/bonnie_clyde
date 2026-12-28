@@ -50,7 +50,7 @@ impl Verdict {
     }
 }
 
-/// The share of the partner's states lost on the way, in percent, or `None`
+/// Estimated gaps in state sequence numbers, in percent, or `None`
 /// when none were expected.
 pub fn lost_percent(net: &NetStats) -> Option<f64> {
     let expected = net.states + net.states_missed;
@@ -111,7 +111,7 @@ fn link_line(i: &Input) -> String {
         None => parts.push("no round trip measured".to_string()),
     }
     match lost_percent(net) {
-        Some(lost) => parts.push(format!("{lost:.1} % of states lost")),
+        Some(lost) => parts.push(format!("{lost:.1} % state sequence gaps")),
         None => parts.push("no states received".to_string()),
     }
     if i.send_errors > 0 {
@@ -213,7 +213,7 @@ mod tests {
         let s = partner::Counts { rides: 4, car_spawns: 6, car_spawn_failures: 1, ..Default::default() };
         let lines = report(&input(&n, &t, &s));
         assert_eq!(lines[0], "session with Ana (you hosted) lasted 42 min");
-        assert_eq!(lines[1], "link fair: round trip 35 ms on average, 180 ms at worst, 1.0 % of states lost");
+        assert_eq!(lines[1], "link fair: round trip 35 ms on average, 180 ms at worst, 1.0 % state sequence gaps");
         assert_eq!(
             lines[2],
             "team: 2 downs, revived 1, revives given 3, bled out 1, deaths caught 1; 4 rides; car copies made 6, failed 1"

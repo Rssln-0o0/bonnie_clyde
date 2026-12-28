@@ -1,10 +1,10 @@
 # Appearance and vehicle validation
 
-Use backup saves and a trusted peer with matching protocol 10 builds. Use the same ViceHook and game builds. The experimental option requires Free Roam on both PCs. Check the menu path in the [README](../README.md).
+Use backup saves and a trusted peer with matching protocol 10 builds. Use the same ViceHook and game builds. In 0.3.0 the option defaults on where supported. Existing saved choices take precedence. Check the menu path in the [README](../README.md).
 
-## Two-player checks before 0.2.0
+## Two-player checks for 0.3.0
 
-1. Start with the option off. Record frame times offline, while hosting alone and while connected on the same route. Repeat with the option enabled on both PCs. Check stability during the first outfit load and after leaving.
+1. Start with the option off. Record frame times offline, while hosting alone and while connected on the same route. Enable it on just one PC and confirm both replicas remain visible. Then enable it on both and verify **Diagnostics → World sync → Outfits** reads **Negotiated**. Check stability during the first outfit load and after leaving.
 2. Join as Jason and Lucia wearing distinct outfits. Check both views, then change a top, hat and hairstyle. Remove the hat. Record missing and extra pieces separately. Repeat with roles reversed.
 3. Drive two cars of the same model with different plates, paint and wheels. Park side by side, swap cars, change an upgrade, then take it off. Check that nearby traffic and each player's own saved car remain untouched.
 4. Ride as a passenger during a fast chase. Swap drivers, exit and re-enter. Compare seats, motion, engine, doors, siren and damage. Confirm the passenger never takes control unintentionally.

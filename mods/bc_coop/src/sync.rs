@@ -20,9 +20,9 @@
 //! `GET_WIND_SPEED`) or to set it, so it is not followed. The game takes the
 //! stronger of its own wind and the one set: it can be raised, not calmed.
 //!
-//! The guest's side of rain and wind is experimental and off by default
+//! The guest's side of rain and wind is experimental and on by default
 //! (`air_sync` in `settings.txt`, `mod coop sync air on|off`, the menu's
-//! Experimental > "Follow the host's rain and wind"): with it off the guest
+//! Synchronization > "Follow the host's rain and wind"): with it off the guest
 //! never calls those natives, and turning it off gives back what was set.
 //! When the host stops sending one of them, the guest lets go of it too.
 
@@ -132,6 +132,17 @@ enum DateApply {
 
 /// How often the host sends, and the guest applies, the world.
 const WORLD_EVERY: Duration = Duration::from_secs(1);
+
+fn world_fresh(age: Option<Duration>) -> bool {
+    age.is_some_and(|age| age <= WORLD_EVERY * 3)
+}
+
+#[test]
+fn missing_or_expired_world_is_not_applied() {
+    assert!(!world_fresh(None));
+    assert!(world_fresh(Some(Duration::from_secs(3))));
+    assert!(!world_fresh(Some(Duration::from_millis(3001))));
+}
 
 fn arr(v: Vector3) -> [f32; 3] {
     [v.x, v.y, v.z]
@@ -786,6 +797,11 @@ fn moved(a: Option<f32>, b: Option<f32>, by: f32) -> bool {
 }
 
 impl WorldSync {
+    /// Send current rules and weather on reunion without resetting host readers.
+    pub(crate) fn refresh_host(&mut self) {
+        self.last = None;
+    }
+
     /// On the host: sends the world (clock, weather, date, rain, wind), the rules and
     /// `extras` once a second.
     pub fn host_tick_with(&mut self, m: &Mod, session: &Session, rules: Rules, extras: HostExtras) {
@@ -957,8 +973,11 @@ impl WorldSync {
     /// On the guest: applies the host's world once a second, unless this
     /// game shows a cutscene (the story sets its own time for those). The
     /// host's rain and wind are followed only with `air` on (experimental).
-    pub fn guest_tick(&mut self, m: &Mod, host: Option<&WorldState>, local_scene: bool, air: bool) {
-        let Some(w) = host else { return };
+    pub fn guest_tick(&mut self, m: &Mod, host: Option<&WorldState>, age: Option<Duration>, local_scene: bool, air: bool) {
+        let Some(w) = host.filter(|_| world_fresh(age)) else {
+            if self.held { self.release(m); }
+            return;
+        };
         if local_scene || self.last.is_some_and(|t| t.elapsed() < WORLD_EVERY) {
             return;
         }

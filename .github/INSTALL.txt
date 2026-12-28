@@ -1,4 +1,4 @@
-BONNIE & CLYDE   /   v0.2.5   /   TWO-PLAYER FREE ROAM
+BONNIE & CLYDE   /   v0.3.0   /   TWO-PLAYER FREE ROAM
 
 Back up both saves. Use a trusted partner and the exact same archive.
 This build can crash or change persistent game state.
@@ -9,7 +9,7 @@ This build can crash or change persistent game state.
    Never load Bonnie & Clyde alongside Wanted Together or another bc_coop build.
    For Larp, rename the plugin to bc_coop.dll and use bin\mods instead (F7).
 3. Load a free-roam save. Open F1, then Customization to choose your role.
-4. Both players enable Free Roam in Connect and set the same private session code.
+4. Free Roam is automatic. Set the same private session code in Connect on both PCs.
 5. Same home? Use the same network. Different homes? Try joining the same
    private Radmin VPN network first.
    HOST: Connect > Host a session > Address to share. Send your friend the

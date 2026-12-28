@@ -30,10 +30,13 @@ pub(crate) enum Action {
     Name(String),
     Code(String),
     WorldSync(bool),
+    SyncDisabled(u16),
+    SyncDefaults,
     /// As a guest, follow the host's rain and wind (experimental).
     AirSync(bool),
     Rule(Rule, bool),
     Hud(bool),
+    Interface(crate::settings::Interface),
     ResetMe,
     SelfTest,
     /// The two-player field test (see `fieldtest.rs`).
@@ -196,7 +199,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 None => Session::discover(c.settings.port, me, timing, drive, &servers),
             }.map_err(|e| format!("Cannot start network discovery: {e}"))?;
             let port = session.port();
-            start_session(c, session);
+            start_session(m, c, session);
             Ok(format!("Discovery active on UDP {port}. See Connect for status."))
         }
         Action::Suppressor(mode) => {
@@ -228,18 +231,16 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             })?;
             let port = s.port();
             dlog!(Info, "net", "hosting on UDP port {port} as {} ({:?}), session code {}", c.settings.name, c.role, if c.settings.code.is_empty() { "none" } else { "set" });
-            start_session(c, s);
+            start_session(m, c, s);
             Ok("Waiting for your friend. Open Address to share.".into())
         }
         Action::Join { address, code } => {
-            let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "join {address:?}: {e}"))?;
+            let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "invalid join address: {}", crate::menu::connection_tip(e)))?;
             end_session(m, c, "a new session was started");
             if let Some(code) = code {
                 c.settings.code = coop_net::clean_code(&code);
+                c.settings.save(m);
             }
-            c.settings.last_punch = false;
-            c.settings.last_join = Some(address.clone());
-            c.settings.save(m);
             // Console actions may start a session without opening the menu.
             crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
@@ -248,12 +249,13 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 dlog!(Warn, "net", "can't open a UDP socket: {e} ({:?})", e.kind());
                 format!("can't open a UDP socket: {e}")
             })?;
-            dlog!(Info, "net", "joining {addr} ({address:?}) as {} ({:?}) from local UDP port {}", c.settings.name, c.role, s.port());
-            start_session(c, s);
+            dlog!(Info, "net", "joining as {} ({:?}) from local UDP port {}", c.settings.name, c.role, s.port());
+            start_session(m, c, s);
+            if let SocketAddr::V4(a) = addr { c.pending_host = Some((a, false)); }
             Ok("Joining your friend...".into())
         }
         Action::HostPunch { friend } => {
-            let peer = parse_address(&friend, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "punch host {friend:?}: {e}"))?;
+            let peer = parse_address(&friend, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "invalid peer: {}", crate::menu::connection_tip(e)))?;
             end_session(m, c, "a new session was started");
             // Console actions may start a session without opening the menu.
             crate::refresh_role(m, c, game::player_ped(m));
@@ -264,15 +266,12 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
                 bind_message(c.settings.port, &e)
             })?;
             dlog!(Info, "net", "hosting on UDP port {} with hole punching towards the friend (address kept out of the log)", s.port());
-            start_session(c, s);
+            start_session(m, c, s);
             Ok(format!("NAT punch active. Friend joins your public IPv4 on UDP {}.", c.settings.port))
         }
         Action::JoinPunch { address } => {
-            let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "punch join: {e}"))?;
+            let addr = parse_address(&address, DEFAULT_PORT).inspect_err(|e| dlog!(Warn, "net", "invalid host: {}", crate::menu::connection_tip(e)))?;
             end_session(m, c, "a new session was started");
-            c.settings.last_punch = true;
-            c.settings.last_join = Some(address.clone());
-            c.settings.save(m);
             // Console actions may start a session without opening the menu.
             crate::refresh_role(m, c, game::player_ped(m));
             let me = Me { name: c.settings.name.clone(), role: c.role, code: c.settings.code.clone(), version: version() };
@@ -283,7 +282,8 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             })?;
             let local = s.port();
             dlog!(Info, "net", "joining with hole punching from local UDP port {}", s.port());
-            start_session(c, s);
+            start_session(m, c, s);
+            if let SocketAddr::V4(a) = addr { c.pending_host = Some((a, true)); }
             if local != c.settings.port {
                 Ok(format!("UDP {} busy. Using {local}. Host should punch your IP:{local}.", c.settings.port))
             } else {
@@ -316,6 +316,27 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             c.settings.save(m);
             Ok(if c.settings.code.is_empty() { "no session code".into() } else { "session code set (used from the next session)".to_owned() })
         }
+        Action::SyncDisabled(mask) => {
+            if c.session.is_some() { return Err("Disconnect before changing shared sync".into()); }
+            c.roam.disabled = crate::roam::disabled_options(mask);
+            c.settings.sync_disabled = c.roam.disabled;
+            if !c.settings.save(m) { return Err("Applied locally. Save pending.".into()); }
+            Ok("Synchronization preferences saved".into())
+        }
+        Action::SyncDefaults => {
+            if c.session.is_some() { return Err("Disconnect before restoring sync defaults".into()); }
+            c.roam.disabled = 0;
+            c.settings.sync_disabled = 0;
+            c.settings.world_sync = true;
+            c.settings.air_sync = true;
+            c.features.appearance.enabled = true;
+            c.features.objects.enable_effects();
+            c.features.crowd.reset_parts();
+            let settings_saved = c.settings.save(m);
+            let extras_saved = crate::feature::save_kept(m, &c.features, &mut c.kept, &mut c.extras_retry);
+            if !settings_saved || !extras_saved { return Err("Defaults applied locally. Save pending.".into()); }
+            Ok("Free Roam sync defaults restored. Money settings unchanged.".into())
+        }
         Action::WorldSync(on) => {
             c.settings.world_sync = on;
             c.settings.save(m);
@@ -338,6 +359,12 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             let guest = c.session.as_ref().is_some_and(|s| !s.view().hosting);
             dlog!(Info, "rules", "{} {} (as host){}", rule.name(), on_off(on), if guest { "; a guest now: the host's rules count" } else { "" });
             Ok(format!("{} {}{}", rule.name(), on_off(on), if guest { " when you host (the host's rules count now)" } else { "" }))
+        }
+        Action::Interface(prefs) => {
+            c.settings.interface = prefs;
+            prefs.apply(m);
+            c.settings.save(m);
+            Ok("Interface updated".into())
         }
         Action::Hud(on) => {
             c.settings.hud = on;
@@ -395,7 +422,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             } else {
                 c.settings.test_car = model;
             }
-            c.settings.save(m);
+            if !c.settings.save(m) { return Err("Field test model selected. Save pending.".into()); }
             dlog!(Info, "fieldtest", "saved {} model {model:016x}", if police { "police car" } else { "car" });
             Ok(format!("saved: the field test spawns this {} ({model:016x})", if police { "police car" } else { "car" }))
         }
@@ -449,7 +476,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             }
             let result = c.features.all().into_iter().find_map(|f| f.command(&words)).unwrap_or_else(|| Err(USAGE.to_owned()));
             if result.is_ok() {
-                crate::feature::save_kept(m, &c.features, &mut c.kept);
+                crate::feature::save_kept(m, &c.features, &mut c.kept, &mut c.extras_retry);
             }
             result
         }

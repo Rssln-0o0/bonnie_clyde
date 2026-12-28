@@ -66,7 +66,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use coop_net::{Door, MAX_DOORS, door, round2};
-use larp_mod_api::menu::Ui;
 use larp_mod_api::natives as n;
 use larp_mod_api::{Args, Guid, Mod, Result4, Vector3};
 
@@ -634,6 +633,7 @@ pub struct Doors {
     returned: Vec<(u64, f32, Instant)>,
     sample_at: usize,
     last_scan: Option<Instant>,
+    no_anchor: bool,
     last_sample: Option<Instant>,
     last_send: Option<Instant>,
     sent_round: Option<Vec<Door>>,
@@ -841,15 +841,26 @@ impl Doors {
     fn host_step(&mut self, m: &Mod, f: &Frame) {
         let now = Instant::now();
         let Some(me) = f.me else { return };
+        use crate::budget::Job;
+        let interval = f.budget.interval(Job::Doors, SCAN_EVERY);
+        let scan = self.listing.is_none() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= interval);
+        let sample = self.last_sample.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY);
+        if self.listing.is_none() && (!scan || self.no_anchor) && !sample { return; }
         let slow = |v: [f32; 3]| v[0].hypot(v[1]) < world::TOO_FAST_TO_LIST;
         let mut anchors: Vec<[f32; 3]> = world::coords(m, me).map(arr).into_iter().filter(|_| world::velocity(m, me).is_none_or(|v| slow(arr(v)))).collect();
         if let Some(them) = f.them.filter(|t| slow(t.vel)) {
             anchors.push(them.pos);
         }
         if anchors.is_empty() {
+            // Do not hold native item sets during a high-speed drive.
+            self.drop_listing(m);
+            self.last_sample = Some(now);
+            self.no_anchor = true;
+            self.last_scan = None;
             return;
         }
-        if self.listing.is_none() && world::room_to_list() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= SCAN_EVERY) {
+        self.no_anchor = false;
+        if scan && world::room_to_list() && f.budget.claim(Job::Doors) {
             self.last_scan = Some(now);
             if let Err(why) = self.start_listing(m, &anchors) {
                 self.give_up(m, why);
@@ -864,7 +875,7 @@ impl Doors {
                 return;
             }
         }
-        if self.last_sample.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY) {
+        if sample {
             self.last_sample = Some(now);
             self.sample(m, f, &anchors, now);
         }
@@ -1005,9 +1016,19 @@ impl Doors {
         self.sent_round = Some(round);
     }
 
+    pub(crate) fn refresh_host(&mut self) {
+        // Finish any in-progress listing through the normal bounded walker.
+        self.last_scan = None;
+        self.last_sample = None;
+        self.last_send = None;
+    }
+
     fn forget_host(&mut self, m: &Mod) {
         self.drop_listing(m);
         self.sample_at = 0;
+        self.no_anchor = false;
+        self.last_scan = None;
+        self.last_sample = None;
         self.known.clear();
         self.not_doors.clear();
         self.sent_round = None;
@@ -1272,16 +1293,6 @@ impl Feature for Doors {
             self.forget_host(m);
         }
         self.book.clear();
-    }
-
-    fn menu(&mut self, ui: &mut Ui, _connected: bool) {
-        if self.roam.is_some() {
-            ui.info("Doors and gates", "Managed by Free Roam");
-            return;
-        }
-        if ui.toggle("Share doors and gates (experimental)", &mut self.on) {
-            dlog!(Info, "doors", "doors switched {} from the menu", if self.on { "on" } else { "off" });
-        }
     }
 
     fn command(&mut self, words: &[&str]) -> Option<Result<String, String>> {

@@ -25,7 +25,8 @@ pub const MAX_GIFT: i32 = 10_000;
 /// The longest text in a [`Test`] message, in bytes.
 pub const MAX_TEST_TEXT: usize = 120;
 
-/// Bumped whenever a message changes shape. Host and guest must match.
+/// Bumped for incompatible wire changes. Host and guest must match.
+/// Optional pong diagnostics can be absent and are ignored by older readers.
 /// 5: the host-authoritative world (entities, scripts, the save).
 /// 6: logs sent to the partner (`LogPart`)
 /// 10: appearance snapshots and active vehicle identity.
@@ -1021,6 +1022,22 @@ pub fn valid_style(model: u64, vehicle: Option<u32>, bytes: &[u8]) -> bool {
     })
 }
 
+/// Advisory data only. No addresses, paths, names, free text or session secrets.
+/// None for runtime means Larp. ViceHook reports its packed version and game build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compatibility {
+    pub runtime: Option<(u32, u32)>,
+    pub outfits: bool,
+    pub parts: bool,
+    pub plates: bool,
+    pub objects: bool,
+    pub doors: bool,
+    pub world: bool,
+    pub air: bool,
+    pub explosions: bool,
+    pub hazards: bool,
+}
+
 /// Everything sent over the link.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -1056,7 +1073,12 @@ pub enum Msg {
     Ping { id: u32, wall: u64 },
     /// The answer to a ping, with the answerer's clock: the round trip and
     /// how far apart the two PCs' clocks are, for lining up the two logs.
-    Pong { id: u32, wall: u64 },
+    Pong {
+        id: u32,
+        wall: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatibility: Option<Compatibility>,
+    },
     /// A player marked a moment (a bug seen): it goes in both logs.
     Mark { id: u32, note: String },
     /// With friendly fire: the sender's player hurt the receiver's stand-in
@@ -1150,7 +1172,13 @@ pub enum Msg {
     Site { id: u32, change: Site },
     Style { id: u32, model: u64, vehicle: Option<u32>, data: String },
     Roster { id: u32, round: u32, ids: Vec<u16> },
-    Refresh { id: u32 },
+    Refresh {
+        id: u32,
+        /// Zero keeps the original guest-only roster request. Snapshot hints
+        /// can ask either side to republish appearance (1) or world data (2).
+        #[serde(default, skip_serializing_if = "is_zero8")]
+        scope: u8,
+    },
     /// Guest to host: an explosion went off in the guest's game that the
     /// guest caused (its grenade, its shot at a car's tank). The host makes
     /// it for real, so its game decides who it hurts, and does not send it
@@ -1229,6 +1257,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compatibility_is_optional_in_both_directions() {
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Old { Pong { id: u32, wall: u64 } }
+        let old = br#"{"t":"pong","id":3,"wall":4}"#;
+        assert_eq!(decode(old), Some(Msg::Pong { id: 3, wall: 4, compatibility: None }));
+        let info = Compatibility { runtime: Some((u32::MAX, u32::MAX)), ..Default::default() };
+        let msg = Msg::Pong { id: 3, wall: 4, compatibility: Some(info) };
+        let bytes = encode(&msg);
+        assert!(bytes.len() < MAX_PACKET);
+        assert_eq!(decode(&bytes), Some(msg));
+        assert!(matches!(serde_json::from_slice::<Old>(&bytes), Ok(Old::Pong { id: 3, wall: 4 })));
+    }
+
+    #[test]
     fn messages_survive_the_wire() {
         let state = PlayerState {
             pos: [1.0, 2.0, 3.0],
@@ -1299,6 +1342,7 @@ mod tests {
                 wall: 1_765_000_000_000,
             },
             Msg::Pong {
+                compatibility: None,
                 id: 3,
                 wall: 1_765_000_000_123,
             },

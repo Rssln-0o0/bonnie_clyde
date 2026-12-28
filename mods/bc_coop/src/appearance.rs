@@ -8,7 +8,6 @@ use coop_net::{Event, Session};
 use larp_mod_api::{Guid, Mod, menu::Ui};
 use std::time::{Duration, Instant};
 
-#[derive(Default)]
 pub struct Appearance {
     pub(crate) enabled: bool,
     clothes: Channel,
@@ -21,6 +20,17 @@ pub struct Appearance {
     clothing_requests: usize,
     part_changes: usize,
     part_failures: usize,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            enabled: true, clothes: Channel::default(), car: Channel::default(),
+            scan: None, wardrobe: Progress::default(), garage: Progress::default(),
+            installed: Vec::new(), added_parts: Vec::new(), clothing_requests: 0,
+            part_changes: 0, part_failures: 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -104,6 +114,22 @@ fn protagonist(model: u64) -> bool {
 }
 
 impl Appearance {
+    /// Keep matching snapshots but reconcile streamed targets immediately.
+    pub(crate) fn recheck(&mut self) {
+        vh::cancel();
+        self.wardrobe.next = None;
+        self.garage.next = None;
+        self.wardrobe.attempts.clear();
+        self.garage.attempts.clear();
+        self.republish();
+    }
+
+    pub(crate) fn republish(&mut self) {
+        self.scan = None;
+        self.car.sent = None;
+        self.clothes.sent = None;
+    }
+
     fn clear(&mut self) {
         vh::cancel();
         *self = Self {
@@ -317,6 +343,10 @@ impl Feature for Appearance {
         if !self.enabled || !vh::active() {
             return None;
         }
+        if f.retaining_styles {
+            vh::cancel();
+            return None;
+        }
         if !f.styles {
             if self.clothes.received.is_some() || self.scan.is_some() || self.car.received.is_some()
             {
@@ -414,8 +444,23 @@ mod tests {
         assert!(p.allowed(42));
     }
     #[test]
+    fn reunion_keeps_received_style_but_clears_audit_delay() {
+        let mut a = Appearance::default();
+        let now = Instant::now();
+        a.clothes.receive(7, Snapshot { model: world::JASON, instance: None, bytes: vec![1; 12] });
+        a.wardrobe.audit(now);
+        a.garage.audit(now);
+        a.recheck();
+        assert!(a.clothes.matching(world::JASON, None).is_some());
+        assert!(a.wardrobe.next.is_none() && a.garage.next.is_none());
+    }
+
+    #[test]
     fn reset_preserves_preference_only() {
         let mut a = Appearance::default();
+        assert!(a.enabled);
+        a.restore("sync_appearance", "false");
+        a.clear();
         assert!(!a.enabled);
         a.restore("sync_appearance", "true");
         a.installed.push([1; 12]);

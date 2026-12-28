@@ -208,6 +208,7 @@ pub(super) struct Host {
     by_id: HashMap<u16, Guid>,
     round: u32,
     last: Option<Instant>,
+    listed: Option<Instant>,
     turn: usize,
     pub(super) last_sent: usize,
     /// The ids chosen last round.
@@ -296,37 +297,30 @@ impl Crowd {
     pub(super) fn host_step(&mut self, m: &Mod, f: &Frame) {
         let parts = self.effective_parts();
         let now = Instant::now();
-        if self
-            .host
-            .last
-            .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_EVERY)
-        {
-            return;
-        }
-        self.host.last = Some(now);
+        use crate::budget::Job;
         let Some(me) = f.me else { return };
+        let interval = f.budget.interval(Job::Crowd, SAMPLE_EVERY);
+        let discover = self.host.listed.is_none_or(|t| now.saturating_duration_since(t) >= interval)
+            && f.budget.claim(Job::Crowd);
+        let sample = self.host.last.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY);
+        if !discover && !sample { return; }
         let my_car = world::vehicle_of(m, me);
         // The story's own copy of the guest's character, while the guest
         // steers it (see `companion.rs`): the guest is that ped.
-        let skip: Vec<Guid> = [Some(me), f.stand_in, f.their_car, my_car, f.companion, f.parked_car]
-            .into_iter()
-            .flatten()
-            .collect();
+        let protected = [Some(me), f.stand_in, f.their_car, my_car, f.companion, f.parked_car];
+        let skip = |g: &Guid| protected.contains(&Some(*g));
 
         // Who is about: at most a few newcomers a round, and room made by
         // letting the furthest go when full.
-        let anchors: Vec<Vector3> = [Some(me), f.stand_in]
-            .into_iter()
-            .flatten()
-            .filter_map(|g| world::coords(m, g))
-            .collect();
+        let anchors: [Option<Vector3>; 2] = if sample || self.host.tracked.len() >= TRACK_CAP {
+            [Some(me), f.stand_in].map(|g| g.and_then(|g| world::coords(m, g)))
+        } else { [None, None] };
         let far = |p: [f32; 3]| {
-            anchors
-                .iter()
+            anchors.iter().flatten()
                 .map(|a| world::flat_distance(v3(p), *a))
                 .fold(f32::INFINITY, f32::min)
         };
-        if self.host.tracked.len() >= TRACK_CAP
+        if discover && self.host.tracked.len() >= TRACK_CAP
             && let Some((g, d)) = self
                 .host
                 .tracked
@@ -337,31 +331,37 @@ impl Crowd {
         {
             self.host.forget(g);
         }
-        let mut new = NEW_PER_SAMPLE;
-        for around in [Some(me), f.stand_in].into_iter().flatten() {
-            for (vehicles, kind) in [(false, ent::PED), (true, ent::VEHICLE)] {
-                let (bit, name) = if vehicles {
-                    (NEARBY_VEHICLES, "GET_PED_NEARBY_VEHICLES")
-                } else {
-                    (NEARBY_PEDS, "GET_PED_NEARBY_PEDS")
-                };
-                match self.lister.list(m, around, vehicles) {
-                    Ok(list) => {
-                        self.firsts
-                            .log(bit, name, || format!("{} listed", list.len()));
-                        for g in list.into_iter().filter(|g| !skip.contains(g)) {
-                            self.host.see(m, g, kind, now, &mut new);
+        if discover {
+            self.host.listed = Some(now);
+            let mut new = NEW_PER_SAMPLE;
+            for around in [Some(me), f.stand_in].into_iter().flatten() {
+                for (vehicles, kind) in [(false, ent::PED), (true, ent::VEHICLE)] {
+                    let (bit, name) = if vehicles {
+                        (NEARBY_VEHICLES, "GET_PED_NEARBY_VEHICLES")
+                    } else {
+                        (NEARBY_PEDS, "GET_PED_NEARBY_PEDS")
+                    };
+                    match self.lister.list(m, around, vehicles) {
+                        Ok(list) => {
+                            self.firsts
+                                .log(bit, name, || format!("{} listed", list.len()));
+                            for g in list.into_iter().filter(|g| !skip(g)) {
+                                self.host.see(m, g, kind, now, &mut new);
+                            }
                         }
+                        Err(e) => self.firsts.log(bit, name, || format!("nothing read: {e}")),
                     }
-                    Err(e) => self.firsts.log(bit, name, || format!("nothing read: {e}")),
                 }
             }
         }
+        // A deferred search must not postpone movement for known entities.
+        if !sample { return; }
+        self.host.last = Some(now);
 
         // Where each is, and the forgotten.
         let mut gone = Vec::new();
         for (&g, t) in &mut self.host.tracked {
-            if now.saturating_duration_since(t.seen) > FORGET_AFTER || skip.contains(&g) {
+            if now.saturating_duration_since(t.seen) > FORGET_AFTER || skip(&g) {
                 gone.push(g);
                 continue;
             }
@@ -473,7 +473,7 @@ impl Crowd {
                 self.host.seats.retain(|_, (car, _)| *car != g);
                 let last = if d.driven { world::passenger_seats(m, g).min(SEATS_READ) } else { -1 };
                 for seat in -1..last {
-                    if let Some(p) = world::ped_in_seat(m, g, seat).filter(|p| !skip.contains(p)) {
+                    if let Some(p) = world::ped_in_seat(m, g, seat).filter(|p| !skip(p)) {
                         self.host.seats.insert(p, (g, seat as i8));
                         self.host.see(m, p, ent::PED, now, &mut new);
                     }
@@ -484,7 +484,7 @@ impl Crowd {
             {
                 (d.car, d.seat, d.unseated) = (Some(car), seat, false);
             }
-            if let Some(car) = d.car.filter(|c| !skip.contains(c)) {
+            if let Some(car) = d.car.filter(|c| !skip(c)) {
                 // A vehicle the lists missed: followed too, to seat its
                 // people in.
                 self.host.see(m, car, ent::VEHICLE, now, &mut new);

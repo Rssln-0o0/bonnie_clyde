@@ -532,7 +532,7 @@ impl Crowd {
                     self.clear_area(m, me);
                 }
             }
-            self.thin(m, me, now);
+            self.thin(m, me, now, f.budget);
         }
     }
 
@@ -886,8 +886,8 @@ impl Crowd {
     /// population owns is deleted; with the density at 0 the game lets
     /// those go by itself, and anything still here is shown again when this
     /// player leaves the host's street.
-    fn thin(&mut self, m: &Mod, me: Guid, now: Instant) {
-        let ours: HashSet<Guid> = self.copies.values().filter_map(Mirror::have).collect();
+    fn thin(&mut self, m: &Mod, me: Guid, now: Instant, budget: &crate::budget::Budget) {
+        use crate::budget::Job;
         if self
             .cleared_at
             .is_none_or(|t| now.saturating_duration_since(t) > CLEAR_EVERY)
@@ -915,6 +915,14 @@ impl Crowd {
                 }
                 dlog!(Info, "crowd", "this player got into a hidden car {car}: shown again");
             }
+        }
+        let interval = budget.interval(Job::Crowd, CLEAR_EVERY);
+        let discover = self.searched_at.is_none_or(|t| now.saturating_duration_since(t) >= interval)
+            && budget.claim(Job::Crowd);
+        if !discover && self.doomed.is_empty() { return; }
+        let ours: HashSet<Guid> = self.copies.values().filter_map(Mirror::have).collect();
+        if discover {
+            self.searched_at = Some(now);
             // The game's nearby lists reach only a short way round a ped:
             // asked round this player alone, its street stays in sight a
             // little further out and vanishes as one comes close. So they
@@ -1237,6 +1245,7 @@ impl Crowd {
         }
         self.counts.removed += self.copies.len() as u64;
         self.copies.clear();
+        self.searched_at = None;
         self.doomed.clear();
         self.unhide_all(m);
         if self.thinned {

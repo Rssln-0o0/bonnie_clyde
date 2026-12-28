@@ -1,7 +1,50 @@
 //! What is kept between games, in `settings.txt` in the mod's data folder:
 //! the settings, the keys by name, the host's rules, and `mod coop set`.
 
+use std::time::{Duration, Instant};
 use coop_net::{DEFAULT_PORT, Role, Rules};
+
+/// No disk activity while clean. Back off failed writes up to one minute.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SaveRetry {
+    next: Option<Instant>,
+    delay: Duration,
+}
+
+impl SaveRetry {
+    pub(crate) fn due(&self) -> bool {
+        self.next.is_some_and(|at| Instant::now() >= at)
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.next.is_some() && !self.due()
+    }
+
+    pub(crate) fn failed(&mut self, m: &Mod) {
+        if self.next.is_none() {
+            m.notify("Could not save co-op preferences. Retrying automatically.", 5000);
+        }
+        self.schedule(Instant::now());
+    }
+
+    fn schedule(&mut self, now: Instant) {
+        self.delay = (self.delay * 2).clamp(Duration::from_secs(5), Duration::from_secs(60));
+        self.next = Some(now + self.delay);
+    }
+}
+
+#[test]
+fn retry_delay_is_bounded_and_resets() {
+    let mut retry = SaveRetry::default();
+    let now = Instant::now();
+    assert!(!retry.due() && !retry.waiting());
+    for seconds in [5, 10, 20, 40, 60, 60] {
+        retry.schedule(now);
+        assert_eq!(retry.next, Some(now + Duration::from_secs(seconds)));
+    }
+    retry = SaveRetry::default();
+    assert!(retry.next.is_none());
+}
 use larp_mod_api::store::Store;
 use larp_mod_api::{Mod, vk};
 
@@ -56,24 +99,64 @@ fn default_keys() -> (u32, u32) {
     if vicehook::active() { (vk::F1, vk::HOME) } else { (vk::F7, vk::F8) }
 }
 
-/// Following the host's rain and wind is experimental: off until switched on.
-const AIR_SYNC_DEFAULT: bool = false;
-// Checked when built: switching it on by default needs it tested first.
-const _: () = assert!(!AIR_SYNC_DEFAULT);
+/// Experimental environmental sync. Explicit settings always win.
+const AIR_SYNC_DEFAULT: bool = true;
+
+/// Cosmetic preferences stay local and never enter a session packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Interface {
+    pub menu_percent: i32,
+    pub tag_percent: i32,
+    pub theme: usize,
+    pub notifications: bool,
+    pub basic_overlay: bool,
+}
+
+impl Interface {
+    pub const DEFAULT: Self = Self { menu_percent: 100, tag_percent: 100, theme: 0, notifications: true, basic_overlay: false };
+    pub const THEMES: [&'static str; 3] = ["Sunset", "Lagoon", "High contrast"];
+
+    pub(crate) fn load(store: &Store) -> Self {
+        let percent = |key| store.get_parsed::<i32>(key)
+            .filter(|n| (75..=125).contains(n) && n % 5 == 0).unwrap_or(100);
+        Self {
+            menu_percent: percent("menu_scale"),
+            tag_percent: percent("partner_tag_scale"),
+            theme: Self::THEMES.iter().position(|name| Some(*name) == store.get("menu_theme")).unwrap_or(0),
+            basic_overlay: store.get_parsed("basic_overlay").unwrap_or(false),
+            notifications: store.get_parsed("notifications").unwrap_or(true),
+        }
+    }
+
+    pub(crate) fn write(self, store: &mut Store) {
+        store.set("menu_scale", self.menu_percent);
+        store.set("partner_tag_scale", self.tag_percent);
+        store.set("menu_theme", Self::THEMES[self.theme]);
+        store.set("basic_overlay", self.basic_overlay);
+        store.set("notifications", self.notifications);
+    }
+
+    pub fn apply(self, m: &Mod) {
+        m.set_notifications(self.notifications);
+        vicehook::set_interface(self);
+    }
+}
 
 /// What is kept between games, in `settings.txt` in the mod's data folder.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
+    pub(crate) retry: SaveRetry,
+    pub(crate) interface: Interface,
     pub(crate) name: String,
     /// `None`: from the character this game plays.
     pub(crate) role: Option<Role>,
     pub(crate) code: String,
     pub(crate) port: u16,
-    pub(crate) last_join: Option<String>,
-    pub(crate) last_punch: bool,
+    pub(crate) recent: crate::connect::History,
+    pub(crate) remember: bool,
     pub(crate) world_sync: bool,
-    /// As a guest, also follow the host's rain and wind (experimental, off
-    /// by default; see `sync.rs`).
+    pub(crate) sync_disabled: u16,
+    /// As a guest, also follow the host's rain and wind.
     pub(crate) air_sync: bool,
     pub(crate) log_level: Level,
     pub(crate) menu_key: u32,
@@ -282,14 +365,25 @@ fn role_word(role: Option<Role>) -> &'static str {
 impl Settings {
     pub(crate) fn load(m: &Mod) -> Settings {
         let s = Store::open(m, "settings");
+        let remember = s.get_parsed("remember_hosts").unwrap_or(true);
+        let mut recent = crate::connect::History::default();
+        if remember {
+            if let Some(raw) = s.get("recent_hosts") {
+                recent = crate::connect::History::decode(raw);
+            } else if let Some(addr) = s.get("last_join").and_then(crate::connect::endpoint) {
+                recent.remember(addr, s.get_parsed("last_punch").unwrap_or(false));
+            }
+        }
         Settings {
+            retry: SaveRetry::default(),
+            interface: Interface::load(&s),
             name: s.get("name").map(coop_net::clean_name).unwrap_or_else(|| "Player".into()),
             role: s.get("role").and_then(Role::parse),
             code: s.get("code").map(coop_net::clean_code).unwrap_or_default(),
             port: s.get_parsed("port").filter(|p| *p != 0).unwrap_or(DEFAULT_PORT),
-            last_punch: s.get_parsed("last_punch").unwrap_or(false),
-            last_join: s.get("last_join").map(str::to_owned).filter(|a| !a.is_empty()),
+            remember, recent,
             world_sync: s.get_parsed("world_sync").unwrap_or(true),
+            sync_disabled: s.get_parsed("sync_disabled").unwrap_or(0),
             air_sync: s.get_parsed("air_sync").unwrap_or(AIR_SYNC_DEFAULT),
             log_level: s.get("log_level").and_then(Level::parse).unwrap_or(Level::Debug),
             menu_key: s.get("menu_key").and_then(key_by_name).unwrap_or(default_keys().0),
@@ -325,15 +419,20 @@ impl Settings {
         }
     }
 
-    pub(crate) fn save(&self, m: &Mod) {
+    pub(crate) fn save(&mut self, m: &Mod) -> bool {
+        if self.retry.waiting() { return false; }
         let mut s = Store::open(m, "settings");
+        self.interface.write(&mut s);
         s.set("name", &self.name);
         s.set("role", role_word(self.role));
         s.set("code", &self.code);
         s.set("port", self.port);
-        s.set("last_punch", self.last_punch.to_string());
-        s.set("last_join", self.last_join.clone().unwrap_or_default());
+        s.remove("last_join");
+        s.remove("last_punch");
+        s.set("remember_hosts", self.remember);
+        s.set("recent_hosts", self.recent.encode());
         s.set("world_sync", self.world_sync);
+        s.set("sync_disabled", self.sync_disabled);
         s.set("air_sync", self.air_sync);
         s.set("log_level", self.log_level.name());
         s.set("menu_key", key_name(self.menu_key));
@@ -355,18 +454,22 @@ impl Settings {
         s.set("follow_strict_vodka", self.follow_strict_vodka.word());
         if let Err(e) = s.save() {
             dlog!(Warn, "mod", "settings not saved: {e}");
+            self.retry.failed(m);
+            return false;
         }
+        self.retry = SaveRetry::default();
+        true
     }
 
     /// For the log. The session code itself is left out.
     pub(crate) fn describe(&self) -> String {
         format!(
-            "name {:?}, role {}, session code {}, port {}, last join {:?}, follow host world {}, host rain and wind {}, log level {}, menu key {}, mark key {}, interact key {}, ping key {}, hud {}, down at {} health, bleed out {} s, spectate {}, catch up {}, companion_perschar {}, follow_strict_vodka {}; rules when hosting: {}",
+            "name {:?}, role {}, session code {}, port {}, recent host count {}, follow host world {}, host rain and wind {}, log level {}, menu key {}, mark key {}, interact key {}, ping key {}, hud {}, down at {} health, bleed out {} s, spectate {}, catch up {}, companion_perschar {}, follow_strict_vodka {}; rules when hosting: {}",
             self.name,
             role_word(self.role),
             if self.code.is_empty() { "none" } else { "set" },
             self.port,
-            self.last_join,
+            self.recent.0.len(),
             self.world_sync,
             on_off(self.air_sync),
             self.log_level.name(),

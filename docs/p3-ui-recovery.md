@@ -21,6 +21,23 @@ The monitor samples at most four times per second. It warns after two seconds of
 
 After six seconds without packets a guest refreshes the handshake every five seconds until the host responds or the normal timeout applies. ViceHook keeps its 120-second loading allowance and existing bounded reconnect window. A normal leave, refusal or closed session is not an automatic rejoin. Recovery uses fresh snapshots. Queued actions, old wallet and pursuit readings, pending loot batches, object histories and partial transfers are not restored after peer loss. A held replica is eligible for reuse only for a matching display name. This is a convenience check, not identity verification.
 
+## Reading the link in 0.3.0
+
+Open Connect for the live link label. Diagnostics → Network shows more detail. The label is local to each PC. Compare both sides when only one player sees a problem.
+
+- **High latency** means average round trip is at least 150 ms. A distant partner can still have a steady connection. **Unstable** means recent state gaps reached 5% or round-trip variation reached 50 ms. These labels do not change the send rate or disconnect anyone.
+- **Measuring** needs a ping reply and at least ten movement intervals. Recent gaps cover the last 32 accepted intervals. Session gaps cover the entire run. These estimates include reordering. Older versions also numbered actions alongside movement, inflating their apparent gaps. Use matching builds when comparing results.
+- **Delayed state** starts at 750 ms. **State stalled** starts at two seconds with no fresh movement. **No packets** means three seconds without peer traffic. A load or pause can cause either. **No recent pong** means a previous latency measurement expired after five seconds.
+- **Last state gap** measures time between valid player updates across a stall. **Last rejoin** measures time from detecting a lost or replaced peer until a successful handshake. This excludes the wait before timeout. A handshake does not establish identity or confirm world synchronization.
+- Resuming gameplay requires two distinct fresh updates observed by the game. The host schedules current world rules and weather, and nearby peers refresh the crowd and site state when enabled. A cooldown can defer the roster refresh. The live recovery counter covers monitored interruptions that return to fresh player state, including distant partners.
+
+### Additional connection checks
+
+1. While standing together, trigger several actions between movement updates. Check that actions alone do not raise the gap count. Repeat while driving and watch both PCs.
+2. Briefly interrupt traffic for 3–5 seconds. Resume without leaving. Check that both PCs retain one replica, discard old gunfire and recover the vehicle and outfit. Repeat twice inside the roster cooldown.
+3. Compare a loading screen with total traffic loss. Check the ages, handshake count and live recovery count separately. Cancel a retry, then deliberately leave a connected session and verify that neither starts a new join.
+4. Repeat with host and guest reversed. Keep separate records for LAN, Radmin VPN and direct internet tests.
+
 ## One integrated test pass
 
 1. Check each page with keyboard and controller. Verify long names and addresses, guest read-only rules, LAN hosting, direct join, custom roles and back navigation. Check 16:9 and ultrawide layouts if available.

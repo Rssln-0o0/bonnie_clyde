@@ -26,6 +26,7 @@ use crate::debug::dlog;
 
 /// What a feature sees each frame while connected.
 pub struct Frame<'a> {
+    pub(crate) budget: &'a crate::budget::Budget,
     /// This player's ped, once in the world.
     pub me: Option<Guid>,
     /// This player's latest sample (up to 50 ms old).
@@ -37,6 +38,8 @@ pub struct Frame<'a> {
     pub hosting: bool,
     /// This player is watching a cutscene or the screen is faded.
     pub local_scene: bool,
+    /// Nearby, fresh states with neither player in a scene.
+    pub effects: bool,
     /// The partner's stand-in, and the copy of their car, when there are.
     pub stand_in: Option<Guid>,
     pub their_car: Option<Guid>,
@@ -44,6 +47,7 @@ pub struct Frame<'a> {
     pub parked_car: Option<Guid>,
     pub sampled_car: Option<Guid>,
     pub styles: bool,
+    pub retaining_styles: bool,
     pub cars: bool,
     /// The story's own ped of the partner's character while the partner steers
     /// it, see companion.rs.
@@ -63,6 +67,12 @@ pub struct Frame<'a> {
 pub trait Feature {
     /// A short name, for the log and dumps.
     fn name(&self) -> &'static str;
+
+    // The story guard polls Follow separately. Classic gameplay and save
+    // exchange must stay out of the session menu and gameplay event loop.
+    fn free_roam(&self) -> bool {
+        !matches!(self.name(), "story" | "mission" | "savesync" | "follow" | "companion")
+    }
 
     /// Each frame while connected. A line for the HUD, and whether it is
     /// urgent (drawn in red), when there is something to say.
@@ -132,20 +142,26 @@ pub fn kept_now(features: &Features) -> Vec<(&'static str, String)> {
 }
 
 /// Writes the kept switches when they changed since `last`.
-pub fn save_kept(m: &Mod, features: &Features, last: &mut Vec<(&'static str, String)>) {
+pub fn save_kept(m: &Mod, features: &Features, last: &mut Vec<(&'static str, String)>, retry: &mut crate::settings::SaveRetry) -> bool {
+    if retry.waiting() { return false; }
     let now = kept_now(features);
     if now == *last {
-        return;
+        *retry = Default::default();
+        return true;
     }
     let mut s = Store::open(m, "extras");
     for (key, value) in &now {
         s.set(key, value);
     }
-    match s.save() {
-        Ok(()) => dlog!(Info, "mod", "experimental switches kept: {now:?}"),
-        Err(e) => dlog!(Warn, "mod", "experimental switches not saved: {e}"),
+    if let Err(e) = s.save() {
+        dlog!(Warn, "mod", "experimental switches not saved: {e}");
+        retry.failed(m);
+        return false;
     }
+    dlog!(Info, "mod", "experimental switches kept: {now:?}");
     *last = now;
+    *retry = Default::default();
+    true
 }
 
 /// Every feature, in the order they step and show in the menu.
@@ -171,10 +187,14 @@ pub struct Features {
 
 impl Features {
     pub fn offer(&self) -> u16 {
+        self.offer_with_style(crate::vicehook::style_available())
+    }
+
+    pub(crate) fn offer_with_style(&self, supported: bool) -> u16 {
         use crate::roam::{ENABLED, PROPS, DOORS};
         ENABLED | crate::roam::COMBAT | crate::roam::SITES | crate::roam::STREET
             | crate::roam::PLAYER | crate::roam::CARS | crate::roam::WEAPONS | crate::roam::POLICE
-            | (u16::from(self.appearance.enabled) * crate::roam::APPEARANCE)
+            | (u16::from(supported && self.appearance.enabled) * crate::roam::APPEARANCE)
             | (u16::from(self.objects.available()) * PROPS) | (u16::from(self.doors.available()) * DOORS)
     }
 

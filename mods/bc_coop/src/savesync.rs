@@ -53,8 +53,6 @@ pub const TITLE: &str = "7952987A";
 /// `_REQUEST_STORY_RESUME`'s mode: joaat("STORY000_RESUME").
 const STORY_RESUME: u32 = 0x1DE0_5EB0;
 
-/// The host looks at its saves again at most this often.
-const RESCAN_EVERY: Duration = Duration::from_secs(5);
 /// The guest asks again for missing bytes this often.
 const WANT_EVERY: Duration = Duration::from_millis(300);
 /// The host sends at most this many bytes past the guest's last want.
@@ -1061,8 +1059,6 @@ pub struct SaveSync {
     data: Option<Option<(PathBuf, String)>>,
 
     // Host.
-    stamp_at: Option<Instant>,
-    stamp: Option<u64>,
     serving: Option<Serve>,
     next_id: u32,
 
@@ -1133,29 +1129,6 @@ impl SaveSync {
         }
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
-    }
-
-    /// On the host, each second: names the newest save for the world
-    /// message ([`coop_net::WorldState::save`]). Looks at the disk at most
-    /// every 5 s.
-    pub fn stamp(&mut self, _m: &Mod) -> Option<u64> {
-        if self.stamp_at.is_some_and(|t| t.elapsed() < RESCAN_EVERY) {
-            return self.stamp;
-        }
-        self.stamp_at = Some(Instant::now());
-        let s = self
-            .data_dir()
-            .and_then(|d| newest(&saves_dir(&d)))
-            .map(|c| stamp_of(&c));
-        if s != self.stamp {
-            dlog!(
-                Info,
-                "save",
-                "this game's newest save changed: stamp {s:x?}"
-            );
-            self.stamp = s;
-        }
-        s
     }
 
     /// The host was asked for its save: offer the newest.
