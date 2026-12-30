@@ -46,7 +46,7 @@ jobs:
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
           Copy-Item target/release/bc_coop_bot.exe,target/release/bc_pair.exe dist/
-          Copy-Item README.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
+          Copy-Item README.md,CHANGELOG.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
           Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/bc_coop/assets/FONT-LICENSE,ROADMAP.md,TESTING.md dist/
           New-Item -ItemType Directory -Force -Path dist/assets/artwork,dist/tools/vicehook-smoke | Out-Null
           Copy-Item assets/artwork/final.png dist/assets/artwork/

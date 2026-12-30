@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/Rssln-0o0/bonnie_clyde/releases">Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#play-together">Play together</a> ·
   <a href="#report-a-problem">Report a problem</a> ·
