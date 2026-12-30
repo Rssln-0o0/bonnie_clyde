@@ -163,6 +163,7 @@ pub struct Latch {
     quiet: u8,
     aim: Option<Vector3>,
     shot_aim: Option<Vector3>,
+    fire: Option<Fire>,
 }
 
 pub fn consume_shots(state: &mut PlayerState, seq: Option<u32>, previous: &mut Option<u32>) {
@@ -175,7 +176,33 @@ pub fn consume_shots(state: &mut PlayerState, seq: Option<u32>, previous: &mut O
     }
 }
 
+#[derive(Clone, Copy)]
+struct Fire {
+    at: Instant,
+    wall: u64,
+    weapon: u32,
+    snapshot: Option<u32>,
+    trace: coop_net::combat::Trace,
+}
+
 impl Latch {
+    // Only reuse a camera ray for the same weapon and a recent native impact.
+    pub(crate) fn contact(&self, state: Option<&PlayerState>, weapon: u32, snapshot: u32, player: bool)
+        -> (u64, u32, coop_net::combat::Trace) {
+        use coop_net::combat::Trace;
+        if let Some(s) = state.filter(|s| s.has(coop_net::flags::MELEE) && s.vehicle.is_none()) {
+            return (coop_net::wall_ms(), snapshot, Trace::Swing { origin: s.pos, heading: s.heading });
+        }
+        if let Some(fire) = self.fire.filter(|f| f.weapon == weapon && f.at.elapsed() <= Duration::from_millis(160)) {
+            let target = if player { fire.snapshot.unwrap_or(snapshot) } else { snapshot };
+            return (fire.wall, target, fire.trace);
+        }
+        (coop_net::wall_ms(), snapshot, Trace::Native)
+    }
+    pub(crate) fn forget_contact(&mut self) {
+        self.fire = None;
+    }
+
     pub fn suppressed(&self, weapon: u32) -> bool {
         self.override_for(weapon).or_else(|| self.observed
             .filter(|(w, _)| *w == weapon)
@@ -219,13 +246,20 @@ impl Latch {
     }
 
     /// Every frame.
-    pub fn frame(&mut self, m: &Mod, me: Guid) {
+    pub fn frame(&mut self, m: &Mod, me: Guid, snapshot: Option<u32>) {
         let shot = world::shooting(m, me);
         if shot {
             let weapon = world::weapon(m, me);
             self.observe(m, weapon);
             self.record(weapon);
-            self.aim = world::aim_point(m);
+            let ray = world::aim_ray(m);
+            self.aim = ray.map(|(_, aim)| aim);
+            self.fire = ray.map(|(origin, aim)| Fire {
+                at: Instant::now(), wall: coop_net::wall_ms(), weapon, snapshot,
+                trace: coop_net::combat::Trace::Ray {
+                    origin: arr(origin), aim: arr(aim), quiet: self.suppressed(weapon),
+                },
+            });
             if self.loud_weapon == Some(weapon) && !self.suppressed(weapon) {
                 self.shot_aim = self.aim;
             }
@@ -236,6 +270,7 @@ impl Latch {
 
     /// A load or scene transition must not fire queued shots on return.
     pub fn interrupt(&mut self) {
+        self.fire = None;
         self.stopped = None;
         self.observed = None;
         self.shots = 0;
@@ -325,12 +360,17 @@ struct CarIdentity {
 }
 
 impl CarIdentity {
-    fn observe(&mut self, car: Guid, now: Instant, read: impl FnOnce() -> Option<String>) {
+    fn observe(&mut self, car: Guid, driver: bool, now: Instant, read: impl FnOnce() -> Option<String>) {
         if self.guid != Some(car) {
             self.guid = Some(car);
             self.instance = self.instance.wrapping_add(1).max(1);
             self.read = None;
             self.plate = None;
+        }
+        if !driver {
+            self.read = None;
+            self.plate = None;
+            return;
         }
         let interval = if self.plate.is_some() { Duration::from_secs(5) } else { Duration::from_millis(500) };
         if self.read.is_none_or(|last| now.duration_since(last) >= interval) {
@@ -350,12 +390,12 @@ pub fn sample(m: &Mod, me: Guid, latch: &mut Latch) -> Option<PlayerState> {
     let seated = world::vehicle_of(m, me).and_then(|car| Some((car, world::seat_of(m, me, car)?)));
     let entering = seated.is_none();
     let vehicle = seated.or_else(|| world::entering(m, me, pos)).and_then(|(car, seat)| {
-        latch.car.observe(car, Instant::now(), || crate::vicehook::plate(car));
         let driver = !entering && seat == -1;
+        latch.car.observe(car, driver, Instant::now(), || crate::car_style::plate(car));
         Some(Vehicle {
             entering,
             instance: latch.car.instance,
-            plate: latch.car.plate.clone(),
+            plate: if driver { latch.car.plate.clone() } else { None },
             model: world::model_of(m, car)?,
             seat,
             pos: arr(world::coords(m, car)?),
@@ -1063,11 +1103,16 @@ mod tests {
         let mut seen = CarIdentity::default();
         let now = Instant::now();
         let car = Guid { low: 1, high: 5 };
-        seen.observe(car, now, || Some("ABC  123".into()));
-        seen.observe(car, now, || panic!("read again"));
+        seen.observe(car, true, now, || Some("ABC  123".into()));
+        seen.observe(car, true, now, || panic!("read again"));
         let first = seen.instance;
         assert_ne!(first, 0);
-        seen.observe(Guid { low: 2, ..car }, now, || None);
+        seen.observe(car, false, now, || panic!("passenger sampled"));
+        assert!(seen.plate.is_none());
+        seen.observe(car, true, now, || Some("NEW".into()));
+        assert_eq!(seen.plate.as_deref(),Some("NEW"));
+        assert_eq!(seen.instance,first);
+        seen.observe(Guid { low: 2, ..car }, true, now, || None);
         assert_ne!(first, seen.instance);
         assert!(seen.plate.is_none());
     }
@@ -1082,6 +1127,24 @@ mod tests {
             consume_shots(&mut s, seq, &mut prev);
             assert_eq!((s.shots, s.quiet_shots), (expected, expected));
         }
+    }
+
+    #[test]
+    fn contact_keeps_the_shot_snapshot_only_for_its_weapon_and_target_type() {
+        use coop_net::combat::Trace;
+        let trace = Trace::Ray { origin: [0.; 3], aim: [0., 2., 0.], quiet: true };
+        let mut latch = Latch { fire: Some(Fire {
+            at: Instant::now(), wall: 99, weapon: 32, snapshot: Some(6), trace,
+        }), ..Default::default() };
+        assert_eq!(latch.contact(None, 32, 9, true), (99, 6, trace));
+        assert_eq!(latch.contact(None, 32, 9, false), (99, 9, trace));
+        assert_eq!(latch.contact(None, 33, 9, true).2, Trace::Native);
+        let melee = PlayerState { flags: coop_net::flags::MELEE, ..Default::default() };
+        assert!(matches!(latch.contact(Some(&melee), 33, 9, true).2, Trace::Swing { .. }));
+        latch.fire.as_mut().unwrap().at -= Duration::from_secs(1);
+        assert_eq!(latch.contact(None, 32, 9, true).2, Trace::Native);
+        latch.interrupt();
+        assert!(latch.fire.is_none());
     }
 
     #[test]

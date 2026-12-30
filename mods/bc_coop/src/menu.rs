@@ -8,7 +8,7 @@ use larp_mod_api::Mod;
 
 use crate::commands::Action;
 use crate::debug::{self, Level};
-use crate::settings::{KeyFor, MENU_KEYS, Rule, Set, key_by_name, key_name, on_off};
+use crate::settings::{KeyFor, menu_keys, Rule, Set, key_by_name, key_name, on_off};
 use crate::{Coop, companion, follow, rules_now};
 
 /// A field typed into from the menu.
@@ -117,7 +117,8 @@ pub(crate) fn show_typing(m: &Mod, t: &Typing) {
         p.text(" Ctrl+V pastes IPv4 and port", Tone::Dim);
     }
     p.rule();
-    p.text(concat!(" Enter ok  Esc cancel  Bksp delete  v", env!("CARGO_PKG_VERSION")), Tone::Dim);
+    p.text(" Enter ok  Esc cancel  Bksp delete", Tone::Dim);
+    p.text(crate::menu_build_label(), Tone::Dim);
     m.show_panel(Surface::Menu, &p);
 }
 
@@ -320,7 +321,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 }
                 if session.send_errors()>0 { ui.info("UDP send errors",session.send_errors().to_string()); }
                 if st.refused>0 { ui.info("Rejected joins",st.refused.to_string()); }
-                ui.info("Story guard", if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" } else { "Block known starts" });
+                ui.info("Story guard", if c.roam.paused() { "Sync paused" } else if !crate::runtime::script_filter() { "Pause on detection" } else { "Block known starts" });
                 if ui.button("Disconnect") { actions.push(Action::Leave); }
                 return;
             }
@@ -361,13 +362,13 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         ui.submenu("Interface", |ui| {
             use crate::settings::Interface;
             let mut prefs = c.settings.interface;
-            if crate::vicehook::active() {
+            if crate::runtime::custom_hud() {
                 ui.number("Menu size (%)", &mut prefs.menu_percent, 75, 125, 5);
                 ui.number("Partner tag size (%)", &mut prefs.tag_percent, 75, 125, 5);
                 if crate::vicehook::supports_themes() {
                     ui.toggle("Basic overlay", &mut prefs.basic_overlay);
                     if prefs.basic_overlay {
-                        ui.info("Capture fallback", "Themes paused");
+                        ui.info(if crate::runtime::wingvin() || crate::runtime::vodka() { "Basic styling" } else { "Capture fallback" }, "Themes paused");
                     } else {
                         ui.choice("Theme", &mut prefs.theme, &Interface::THEMES);
                     }
@@ -385,7 +386,7 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         if ui.toggle("Partner HUD and map", &mut hud) {
             actions.push(Action::Hud(hud));
         }
-        ui.info("Overhead tag", if crate::vicehook::active() { "Visible up to 120 m" } else { "Panel fallback" });
+        ui.info("Overhead tag", if crate::runtime::custom_hud() { "Visible up to 120 m" } else { "Panel fallback" });
     });
     ui.submenu("Session rules", |ui| {
         if let Some(v) = view.as_ref().filter(|v| !v.hosting) {
@@ -443,7 +444,12 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         }
     });
     ui.submenu("Diagnostics", |ui| {
+        #[cfg(wingvin)]
+        if crate::runtime::wingvin() { crate::wingvin::diagnostics(ui); }
         crate::compatibility::menu(ui, c, view.as_ref());
+        if c.inspection.menu(ui, c.profile, view.as_ref().and_then(|v| v.partner.as_ref()?.compatibility), c.roam.channels, c.session.is_some()) {
+            actions.push(Action::InspectLook);
+        }
         ui.submenu("Recovery and feedback", |ui| {
             if connected {
                 ui.submenu("Resync tools", |ui| c.roam.recovery.menu(ui));
@@ -453,7 +459,18 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 ui.info("Balance changes", c.team.balance_changes.to_string());
             }
             if let Some(line) = &c.team.last_ledger { ui.info("Last interrupted loot", line.clone()); }
-            if ui.button("Export anonymous report") { actions.push(Action::SafeReport); }
+            ui.submenu("What gets exported?", |ui| {
+                ui.info("Build, runtime and role", "Compatibility");
+                ui.info("Role, route, duration", "Category only");
+                ui.info("RTT, bytes and stalls", "Aggregates");
+                ui.info("Jitter, gaps, quality", "Estimates");
+                ui.info("Reports", "Manual, local only");
+                ui.info("Sync, recovery, loot", "Status and counts");
+                ui.info("Names, codes, addresses", "Excluded");
+                ui.info("Location", "Local logs folder");
+                ui.info("Older reports", "Kept separately");
+            });
+            if ui.button("Save local diagnostics") { actions.push(Action::SafeReport); }
         });
         ui.info("Session", status_short(c));
         if let Some(reason) = &c.last_disconnect {
@@ -469,6 +486,23 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             ui.info("Position error", c.monitor.error.map_or_else(|| "Unavailable".to_string(), |e| format!("{e:.1} m")));
             ui.separator();
             ui.submenu("Network", |ui| {
+                ui.info("Transport", if stats.threaded { "Worker" } else { "Game frame" });
+                ui.info("Latency band", c.transit.policy.label());
+                ui.submenu("Combat rewind", |ui| {
+                    let r = &c.rewind;
+                    ui.info("Validated / expired", format!("{} / {}", r.accepted, r.stale));
+                    ui.info("Geometry misses", r.missed.to_string());
+                    ui.info("Ray / sweep checks", format!("{} / {}",r.rays, r.swings));
+                    ui.info("Native fallback", r.fallback.to_string());
+                    ui.info("Estimated timing", r.clock_fallback.to_string());
+                    ui.info("Blast exposures / reduced", format!("{} / {}", r.blasts, r.visual_only));
+                    ui.info("Crowd exposed / late", format!("{} / {}", r.crowd_exposed, r.crowd_entered));
+                    ui.info("Rejected / repeats",format!("{} / {}", stats.rejected_combat, stats.repeated_combat));
+                });
+                ui.info("Background scans", if c.transit.policy.busy() { "Reduced for jitter or gaps" } else { "Normal" });
+                ui.info("Motion buffer", format!("{} ms", c.transit.delay_ms()));
+                ui.info("Local frame stalls", stats.frame_stalls.to_string());
+                ui.info("Queue peak / dropped", format!("{} / {}", stats.queue_peak, stats.queue_drops));
                 ui.info("Link", stats.quality(view.as_ref().and_then(|v| v.partner.as_ref())));
                 ui.info("Recent state gaps", stats.recent_gap_pct.map_or_else(|| "Measuring".to_string(), |p| format!("{p:.1}%")));
                 ui.info("State stalls", stats.state_stalls.to_string());
@@ -501,11 +535,11 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 ui.info("Lost entities", c.partner.counts.vanished.to_string());
                 ui.info("You on their PC", c.roam.remote_status());
                 ui.info("Outfits", if !c.features.appearance.enabled { "Off locally" }
-                    else if !crate::vicehook::style_available() { "Unavailable" }
-                    else if c.roam.allows(crate::roam::APPEARANCE) { "Negotiated" }
+                    else if !crate::wardrobe::available() { "Unavailable" }
+                    else if crate::customization::Channels::common(c.profile, view.as_ref().and_then(|v| v.partner.as_ref()?.compatibility), c.roam.channels).clothes { "Negotiated" }
                     else { "Waiting for peer" });
                 ui.info("Story guard", if !c.roam.guard_story { "Inactive" }
-                    else if c.roam.paused() { "Sync paused" } else if crate::vicehook::active() { "Pause on detection" }
+                    else if c.roam.paused() { "Sync paused" } else if !crate::runtime::script_filter() { "Pause on detection" }
                     else { "Block known starts" });
                 let channels = if c.roam.sharing_nearby() { c.roam.channels } else { 0 };
                 ui.info("Objects and pickups", on_off(channels & crate::roam::PROPS != 0));
@@ -602,19 +636,21 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
             if ui.toggle("Offer to jump to host after cutscenes", &mut catch_up) {
                 actions.push(Action::Set(Set::CatchUp(catch_up)));
             }
-            ui.submenu("Experimental probes (save first)", |ui| {
-                let mut i = companion::Perschar::ALL.iter().position(|p| *p == settings.companion_perschar).unwrap_or(0);
-                if ui.choice("Companion PERSCHAR lookup (host)", &mut i, &companion::Perschar::LABELS) {
-                    actions.push(Action::Set(Set::CompanionPerschar(companion::Perschar::ALL[i.min(2)])));
-                }
-                let mut i = follow::Vodka::ALL.iter().position(|v| *v == settings.follow_strict_vodka).unwrap_or(0);
-                if ui.choice("End own missions (guest, VODKA)", &mut i, &follow::Vodka::LABELS) {
-                    actions.push(Action::Set(Set::FollowStrictVodka(follow::Vodka::ALL[i.min(3)])));
-                }
-            });
+            if !crate::runtime::wingvin() && !crate::runtime::vodka() {
+                ui.submenu("Experimental probes (save first)", |ui| {
+                    let mut i = companion::Perschar::ALL.iter().position(|p| *p == settings.companion_perschar).unwrap_or(0);
+                    if ui.choice("Companion PERSCHAR lookup (host)", &mut i, &companion::Perschar::LABELS) {
+                        actions.push(Action::Set(Set::CompanionPerschar(companion::Perschar::ALL[i.min(2)])));
+                    }
+                    let mut i = follow::Vodka::ALL.iter().position(|v| *v == settings.follow_strict_vodka).unwrap_or(0);
+                    if ui.choice("End own missions (guest, VODKA)", &mut i, &follow::Vodka::LABELS) {
+                        actions.push(Action::Set(Set::FollowStrictVodka(follow::Vodka::ALL[i.min(3)])));
+                    }
+                });
+            }
             for k in KeyFor::ALL {
                 let now = key_name(settings.key(k));
-                let mut options: Vec<&str> = MENU_KEYS.to_vec();
+                let mut options: Vec<&str> = menu_keys().to_vec();
                 if !options.contains(&now.as_str()) {
                     options.insert(0, &now);
                 }

@@ -96,7 +96,7 @@ pub(crate) fn key_name(key: u32) -> String {
 /// and Kerosene takes F2-F4, F11 and F12 there, so under ViceHook they are
 /// F1 and Home; under larp F7 and F8.
 fn default_keys() -> (u32, u32) {
-    if vicehook::active() { (vk::F1, vk::HOME) } else { (vk::F7, vk::F8) }
+    if crate::runtime::wingvin() { (vk::F6, vk::HOME) } else if crate::runtime::vodka() || vicehook::active() { (vk::F1, vk::HOME) } else { (vk::F7, vk::F8) }
 }
 
 /// Experimental environmental sync. Explicit settings always win.
@@ -234,7 +234,26 @@ impl KeyFor {
 }
 
 /// Keys offered in the Settings menu; `mod coop set` takes any key name.
-pub(crate) const MENU_KEYS: &[&str] = &["F1", "F2", "F3", "F4", "F9", "Home", "End", "Insert", "Delete", "PageUp", "PageDown", "B", "E", "G", "H", "J", "K", "L", "N", "U", "Y", "Z"];
+/// The ASI and standalone DLL share the same universal build flags.
+pub(crate) fn menu_keys() -> &'static [&'static str] {
+    keys_for_runtime(crate::runtime::wingvin())
+}
+
+fn keys_for_runtime(wingvin: bool) -> &'static [&'static str] {
+    if wingvin {
+        &["F1", "F2", "F3", "F4", "F6", "F7", "F8", "Home", "End", "Insert", "Delete", "PageUp", "PageDown", "B", "E", "G", "H", "J", "K", "L", "N", "U", "Y", "Z"]
+    } else {
+        &["F1", "F2", "F3", "F4", "F9", "Home", "End", "Insert", "Delete", "PageUp", "PageDown", "B", "E", "G", "H", "J", "K", "L", "N", "U", "Y", "Z"]
+    }
+}
+
+#[test]
+fn vicehook_key_picker_matches_legacy_even_in_a_universal_build() {
+    let keys = keys_for_runtime(false);
+    assert!(["F1", "F9", "Home"].iter().all(|k| keys.contains(k)));
+    assert!(["F6","F7","F8"].iter().all(|k| !keys.contains(k)));
+    assert!(keys.iter().all(|k| key_by_name(k).is_some()));
+}
 
 /// `mod coop set <setting> <value>`.
 pub(crate) fn parse_set(name: &str, value: &str) -> Result<Set, String> {
@@ -501,6 +520,6 @@ mod tests {
         }
         assert_eq!(key_by_name("F13"), None);
         assert_eq!(key_by_name("ctrl"), None);
-        assert_eq!(default_keys(), (vk::F7, vk::F8));
+        assert_eq!(default_keys(), if crate::runtime::wingvin() { (vk::F6, vk::HOME) } else { (vk::F7, vk::F8) });
     }
 }

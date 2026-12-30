@@ -1,0 +1,6 @@
+name = "Bonnie & Clyde | W0 Probe"
+version = "0.4.0"
+author = "Bonnie & Clyde"
+description = "Private loader test only. F6 toggles the HUD marker. No co-op or save changes."
+library = "bc_w0.dll"
+enabled = false

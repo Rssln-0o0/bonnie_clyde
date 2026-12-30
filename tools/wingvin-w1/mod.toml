@@ -1,0 +1,7 @@
+name = "Bonnie & Clyde"
+version = "0.4.0-dev"
+author = "Bonnie & Clyde"
+description = "W2 private development build. Free roam for two players. F6 opens the menu. Disable the W0 probe first."
+library = "bc_coop.dll"
+abi = "1.10"
+enabled = false

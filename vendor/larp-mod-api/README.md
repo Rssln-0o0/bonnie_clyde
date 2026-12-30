@@ -123,8 +123,7 @@ To update the database, replace `natives/natives.json` and run `python natives/g
 
 ### The full library
 
-- **Reference:** [`natives/reference/`](natives/reference/README.md) lists every native this build registers
-  (6,817), per namespace: hash, name, signature, and whether it is ours, untested, a stub, or unnamed.
+- See the [native catalog](src/catalog.rs) for the native metadata included in this checkout.
 - **Any native, named or not:** `catalog::info(hash)` gives its handler, the argument slots it reads and whether
   it is a stub; `Mod::call(hash, &args)` calls it. Check `stub` before building on a network native.
 - **Helpers over checked natives:** `decor` (named values on entities), `game` (player, places, world).

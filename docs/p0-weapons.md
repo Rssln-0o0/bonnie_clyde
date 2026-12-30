@@ -1,10 +1,10 @@
-# Free-roam weapons on protocol 10
+# Free-roam weapons on protocol 11
 
-Use the same 0.2.0 archive on both PCs.
+Use the same v0.4.0 archive on both PCs.
 
 ## Controls
 
-After hosting or joining, hold the weapon and open F1 > Weapon sync. The panel shows both weapon hashes, the requested playback mode and the partner reload flag. An older peer may omit these fields.
+After hosting or joining, hold the weapon and open **Advanced → Synchronization → Weapon sync**. The panel shows both weapon hashes, the requested playback mode and the partner reload flag. An older peer may omit these fields.
 
 | Menu or typed command | Effect on the other PC |
 | --- | --- |

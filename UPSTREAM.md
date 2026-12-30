@@ -7,4 +7,4 @@ Bonnie & Clyde is based on [Wanted Together](https://github.com/TalonEye/gta6coo
 - [Third-party acknowledgements and notices](ATTRIBUTION.md)
 - [GPL-3.0-or-later licence](LICENSE)
 
-Use the [Bonnie & Clyde instructions](README.md) for this build. The upstream installation paths and network protocol differ.
+Use the [Bonnie & Clyde instructions](docs/install.md) for this build. The upstream installation paths and network protocol differ.

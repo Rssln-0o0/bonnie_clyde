@@ -1,5 +1,7 @@
 # Testing the experimental features
 
+> **Earlier development reference.** This page records the build or experiment named below. For current [installation and migration](install.md), [first session](guide.md) or [candidate validation](p8-validation.md), follow the linked guides.
+
 These are off by default since the core MVP (see [TESTING.md](../TESTING.md)). Turn each one on in the Co-op menu > **Experimental** on both games before its section. Note: the crowd copies stutter on VODKA (each copy holds the game about 0.4 s).
 
 A checklist for one session of about 30 to 45 minutes with a real partner. Most of the mod has only been tried against `bc_coop_bot`, so this is what tells us what works in the game. Go through it in order; each part says what to look for, and the log records the rest.

@@ -320,6 +320,7 @@ pub fn close(why: &str) {
 
 /// Puts panics in the log: larp catches a mod's panics and goes on, which
 /// would otherwise hide them.
+#[cfg(any(not(wingvin), unified))]
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -337,6 +338,7 @@ pub fn install_panic_hook() {
 }
 
 /// Back to the default hook before the DLL goes (the hook's code is in it).
+#[cfg(any(not(wingvin), unified))]
 pub fn remove_panic_hook() {
     drop(std::panic::take_hook());
 }

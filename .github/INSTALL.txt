@@ -1,31 +1,30 @@
-BONNIE & CLYDE   /   v0.3.0   /   TWO-PLAYER FREE ROAM
+BONNIE & CLYDE | TWO-PLAYER FREE ROAM | v0.4.0 candidate | Protocol 11
 
-Back up both saves. Use a trusted partner and the exact same archive.
-This build can crash or change persistent game state.
+This is the standard ASI package. Already using ViceHook? Stay on that path.
+For standalone VODKA or WingVIn use the separate universal package.
 
-1. Exit the game. Back up any existing bc_coop files and settings.
-2. With ViceHook installed, copy bc_coop.asi into VODKA\mods.
-   VISE users should use VODKA\plugins instead. Use one location only.
-   Never load Bonnie & Clyde alongside Wanted Together or another bc_coop build.
-   For Larp, rename the plugin to bc_coop.dll and use bin\mods instead (F7).
-3. Load a free-roam save. Open F1, then Customization to choose your role.
-4. Free Roam is automatic. Set the same private session code in Connect on both PCs.
-5. Same home? Use the same network. Different homes? Try joining the same
-   private Radmin VPN network first.
-   HOST: Connect > Host a session > Address to share. Send your friend the
-   full Wi-Fi, Ethernet or Radmin address for the network you both use.
-   FRIEND: Connect > Join a friend. Type the full address and press Enter.
-   If both are waiting, only one should host. If joining fails, check the
-   address and session code. See docs/guide.md for more fixes.
-6. Keep automatic fence credits off for the first test. Both players must opt in
-   under Advanced > Synchronization before connecting for payment tests.
-7. For recovery or feedback, open Diagnostics > Recovery and feedback.
-   Export anonymous report writes bc_coop_diagnostics.txt next to the logs.
-   Remove IPs, session codes, usernames and personal paths before sharing logs.
+1. Close the game. Back up saves, the old plugin and your bc_coop data folder.
+   Use one copy. Move previous B&C plugins and other co-op mods outside all
+   loader folders. Leave ViceHook and unrelated mods in place.
+2. For VODKA with ViceHook, copy bc_coop.asi beside ViceHook.dll, usually
+   VODKA\mods\. Keep your existing settings. Default menu key is F1.
+   For Larp, use a copy renamed bc_coop.dll in bin\mods\. Default key is F7.
+   Skip the bot, pairing helper and debug files for ordinary play.
+3. Start in free roam. Compare version and protocol at the bottom of the menu.
+   v0.3.0 uses protocol 10. Update both PCs to the same candidate archive.
+4. Under Connect set the same private session code on both PCs. One player
+   selects Host a session and privately sends the complete Address to share.
+   The other selects Join a friend and enters that address.
+5. Use Wi-Fi or Ethernet at home. On different networks try Radmin VPN
+   together if direct joining fails. Use the host's Radmin address.
+6. Meet on foot. Avoid story triggers and leave experimental credits off.
+   For help see docs/guide.md. For switching loaders see docs/install.md.
+7. Use Diagnostics > Recovery and feedback > Save local diagnostics.
+   Review both reports. Keep raw logs, addresses, codes and saves private.
 
-Remove the installed ASI and any optional debug symbols with the game closed to uninstall.
-Skip bc_coop_bot.exe and bc_pair.exe for ordinary play.
+To roll back, exit the game and restore your previous plugin and settings.
+Removing a plugin cannot undo game changes.
 
-Project and source: https://github.com/Rssln-0o0/bonnie_clyde
-Original project: https://github.com/TalonEye/gta6coop by TalonEye
-See LICENSE, ATTRIBUTION.md and NATIVES-LICENSE.
+Project and source https://github.com/Rssln-0o0/bonnie_clyde
+Based on Wanted Together by TalonEye https://github.com/TalonEye/gta6coop
+See LICENSE, ATTRIBUTION.md, FONT-LICENSE and NATIVES-LICENSE.

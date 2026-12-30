@@ -5,7 +5,7 @@
 //! with type -1, any). The game has no native that lists explosions, so
 //! when one is, the host narrows the sphere down to a few metres
 //! ([`locate`]), tries the explosion types one by one to name it, and sends
-//! it once ([`coop_net::Session::send_boom`]). The guest sets off the same
+//! it once ([`coop_net::Session::send_combat`]). The guest sets off the same
 //! one where it was (`ADD_EXPLOSION`) with no damage: the host's game
 //! decides who it hurt, and the crowd's copies report what they lose to the
 //! host already (a second, real blast on the guest would count twice).
@@ -16,8 +16,9 @@
 //! The guest looks round its own player the same way, leaves out the ones it
 //! just set off for the host ([`BoomBook::note`] when it plays one: same
 //! place within 8 m, within 3 s), and asks the host for each of the rest
-//! ([`coop_net::Session::send_boom_ask`]). The host makes it for real, with
-//! damage: `ADD_OWNED_EXPLOSION` owned by the guest's stand-in (so the game
+//! ([`coop_net::Session::send_combat`]). The host checks historical exposure
+//! before playback. A reduced replay requests zero damage for the entire blast.
+//! Playback uses `ADD_OWNED_EXPLOSION` owned by the guest's stand-in (so the game
 //! counts it as theirs), `ADD_EXPLOSION` when there is no stand-in. It books
 //! it first, so its own watcher does not send it back as a `Boom`, and it
 //! makes nothing where one of its own is already going off (the guest's
@@ -186,7 +187,7 @@ const ASKED_BOOM_HOLD: Duration = Duration::from_secs(3);
 const BIG_BOOMS: &[i32] = &[5, 7, 8, 9, 15, 16, 17, 26, 29, 31, 32, 34];
 
 /// How far an explosion of `kind` (-1: not named) is noted round.
-fn asked_boom_reach(kind: i32) -> f32 {
+pub(crate) fn asked_boom_reach(kind: i32) -> f32 {
     if BIG_BOOMS.contains(&kind) { ASKED_BIG_BOOM_M } else { ASKED_BOOM_M }
 }
 
@@ -752,15 +753,20 @@ impl Objects {
             }
             let kind = name_kind(|k| self.in_sphere(m, k, at, BOOM_FINE * 2.0) == Some(true));
             let boom = Boom { pos: round2(at), kind, scale: 1.0 };
+            let Some(snapshot) = f.partner.state_seq else { continue };
+            let report = coop_net::combat::Combat {
+                snapshot, wall: coop_net::wall_ms(),
+                contact: coop_net::combat::Contact::Blast { boom: boom.clone(), request: !f.hosting },
+            };
             if f.hosting {
-                let sent = f.session.send_boom(&boom);
+                let sent = f.session.send_combat(report);
                 self.counts.booms_sent += u64::from(sent);
                 dlog!(Info, "objects", "an explosion (type {kind}) at {} found in {calls} looks{}", crate::debug::a3(boom.pos), if sent { ": sent to the guest" } else { " [not sent]" });
             } else {
                 // Noted before sending, sent or not: the guest's blast hurt
                 // copies of the host's people and cars here already.
                 crate::asked::note(boom.pos, asked_boom_reach(kind), ASKED_BOOM_HOLD);
-                let sent = f.session.send_boom_ask(&boom);
+                let sent = f.session.send_combat(report);
                 self.counts.booms_asked += u64::from(sent);
                 dlog!(Info, "objects", "this player's own explosion (type {kind}) at {} found in {calls} looks{}", crate::debug::a3(boom.pos), if sent { ": asked the host to make it" } else { " [not sent]" });
             }
@@ -976,7 +982,7 @@ impl Objects {
         }
     }
 
-    /// The guest's game had an explosion: made here for real, with damage.
+    /// Replay a validated guest blast using the receiver-approved damage scale.
     fn boom_asked(&mut self, m: &Mod, f: &Frame, b: &Boom) {
         if !self.booms() {
             self.counts.booms_refused += 1;
@@ -1012,7 +1018,7 @@ impl Objects {
         match made {
             Some(how) => {
                 self.counts.booms_made += 1;
-                dlog!(Info, "objects", "the guest's explosion (type {}, made as {kind}) at {}: made here for real, {how}", b.kind, crate::debug::a3(b.pos));
+                dlog!(Info, "objects", "the guest's explosion (type {}, made as {kind}) at {}: scale {}, {how}", b.kind, crate::debug::a3(b.pos), b.scale);
             }
             None => self.break_booms("ADD_EXPLOSION could not be called".into()),
         }

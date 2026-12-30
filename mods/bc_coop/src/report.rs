@@ -13,10 +13,38 @@ use crate::commands::status_line;
 use crate::{Coop, SNAPSHOT_EVERY, STATS_EVERY, vicehook, world};
 
 /// Only fixed labels and counters. Never copy log lines or settings into this report.
-pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
-    let path = debug::path().ok_or("Enable logging first")?.with_file_name("bc_coop_diagnostics.txt");
+pub(crate) fn safe_report(m: &Mod, c: &Coop) -> Result<String, String> {
+    let data = if c.session.is_some() { snapshot_report(c) }
+        else { c.last_safe_report.clone().ok_or("No session to report")? };
+    let dir = m.data_dir().join("logs");
+    if !dir.is_absolute() { return Err("Local logs folder unavailable".into()); }
+    std::fs::create_dir_all(&dir).map_err(|_| "Cannot open local logs folder")?;
+    save_report(&dir, &data)
+}
+
+fn save_report(dir: &std::path::Path, data: &str) -> Result<String, String> {
+    use std::io::Write;
+    for index in 0..1000 {
+        let file = if index == 0 { "bc_coop_diagnostics.txt".to_owned() }
+            else { format!("bc_coop_diagnostics_{index:03}.txt") };
+        let mut output = match std::fs::File::create_new(dir.join(&file)) {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("Could not create report in logs".into()),
+        };
+        if output.write_all(data.as_bytes()).and_then(|()| output.flush()).is_err() {
+            drop(output);
+            let _ = std::fs::remove_file(dir.join(&file));
+            return Err("Could not finish report. Check free disk space.".into());
+        }
+        return Ok(format!("Saved {file} in logs"));
+    }
+    Err("Move older reports out of logs first".into())
+}
+
+pub(crate) fn snapshot_report(c: &Coop) -> String {
     let mut data = format!(
-        "Bonnie & Clyde {}\nprotocol={}\nsync={}\nchannels={}\nwarnings={}\nrecoveries={}\nrefresh_requests={}\nsuppressed_hits={}\nsites={}\nbalance_changes={}\nledger_ready={}\npayment_pending={}\n",
+        "Bonnie & Clyde {}\nprotocol={}\nsync={}\nchannels={}\nwarnings={}\nsync_recoveries={}\nrefresh_requests={}\nsuppressed_hits={}\nsites={}\nbalance_changes={}\nledger_ready={}\npayment_pending={}\n",
         env!("CARGO_PKG_VERSION"), PROTOCOL, c.monitor.label(), c.roam.channels,
         c.monitor.warnings, c.monitor.recoveries, c.features.crowd.repairs, c.roam.suppressed,
         c.features.objects.site_count(), c.team.balance_changes, c.team.loot.ready,
@@ -27,7 +55,8 @@ pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
     data.push_str(&format!("manual_requests={}\nmanual_skipped={}\n",
         c.roam.recovery.accepted, c.roam.recovery.skipped));
     data.push_str(&format!("sync_budget={}\n", c.budget.summary()));
-    if let Some(n) = c.missing_natives { data.push_str(&format!("missing_natives={n}\n")); }
+    data.push_str(&format!("missing_natives={}\n",
+        c.missing_natives.map_or_else(|| "unknown".to_owned(), |n| n.to_string())));
     let counts = &c.partner.counts;
     data.push_str(&format!("replica_phase={}\nvehicle_phase={}\ncharacter_spawns={}\nvehicle_spawns={}\ncharacter_refreshes={}\nvanished={}\nvehicles_retained={}\n",
         c.partner.lifecycle(), c.partner.car_status(), counts.ped_spawns, counts.car_spawns,
@@ -35,6 +64,38 @@ pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
     if let Some(session) = &c.session {
         let stats = session.stats();
         let view = session.view();
+        data.push_str(&format!("displaced_hit_samples={}\nexpired_hit_samples={}\n", c.roam.displaced_hits, c.roam.expired_hits));
+        let r = &c.rewind;
+        data.push_str(&format!("rewind_accepted={}\nrewind_expired={}\nrewind_missed={}\nnative_fallback={}\nclock_fallback={}\nrays={}\nquiet_rays={}\nswings={}\nhead={}\ntorso={}\nlimb={}\nblast_exposures={}\nvisual_only={}\nwire_rejected={}\nwire_repeats={}\n",
+            r.accepted, r.stale, r.missed, r.fallback, r.clock_fallback, r.rays, r.quiet_rays, r.swings,
+            r.head, r.torso, r.limb, r.blasts, r.visual_only, stats.rejected_combat, stats.repeated_combat));
+        data.push_str(&format!("crowd_blast_exposed={}\ncrowd_blast_late={}\n", r.crowd_exposed, r.crowd_entered));
+        let policy = &c.transit.policy;
+        let mut times: Vec<_> = policy.times.iter().copied().collect();
+        times.sort_unstable();
+        let percentile = |pct: usize| times.get((times.len()*pct).div_ceil(100).saturating_sub(1))
+            .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        let role = if view.hosting { "host" } else { "guest" };
+        let runtime = crate::runtime::name();
+        let duration = match c.session_started.map(|start| start.elapsed().as_secs()) {
+            None => "unknown",
+            Some(0..=59) => "under_1m",
+            Some(60..=599) => "1_to_10m",
+            Some(600..=3599) => "10_to_60m",
+            Some(3600..=7199) => "1_to_2h",
+            Some(_) => "2h_plus",
+        };
+        data.push_str(&format!("duration_bucket={duration}\nconnection={}\n",
+            status_category(&view.status, &stats)));
+        data.push_str("observed=rtt_samples,traffic,stalls,counters\nestimated=profile,link_quality,jitter_ms,gap_pct\n");
+        data.push_str(&format!("registration_errors={}\ndiscovery_errors={}\ndiscarded_frames={}\n",
+            stats.registration_errors, stats.discovery_errors, stats.discarded_frames));
+        data.push_str(&format!("schema=3\nrole={role}\nruntime={runtime}\nprofile={}\nreduced_scans={}\npolicy_changes={}\nrtt_samples={}\nrtt_p50_ms={}\nrtt_p95_ms={}\nbuffer_ms={}\ninterpolated_frames={}\nextrapolated_frames={}\nlarge_car_corrections={}\nlate_damage_matches={}\n",
+            policy.label(), policy.busy(), policy.changes, times.len(), percentile(50), percentile(95),
+            c.transit.delay_ms(), c.transit.interpolated, c.transit.underruns, c.transit.large_corrections, c.roam.late_matches));
+        let ms = |d: Option<Duration>| d.map_or_else(|| "unknown".to_owned(), |t| t.as_millis().to_string());
+        data.push_str(&format!("last_batch_oldest_ms={}\nmotion_evictions={}\nsend_interval_ms={}\n",
+            ms(stats.oldest_motion_age), stats.motion_evictions, ms(stats.last_send_interval)));
         data.push_str(&format!("link_quality={}\n", stats.quality(view.partner.as_ref())));
         if let Some(p) = &view.partner {
             data.push_str("compatibility_scope=current\n");
@@ -42,25 +103,92 @@ pub(crate) fn safe_report(c: &Coop) -> Result<String, String> {
         } else if let Some(last) = &c.last_compatibility {
             data.push_str("compatibility_scope=last_sample\n");
             data.push_str(&last.export());
+        } else {
+            data.push_str("compatibility_scope=unknown\nbuild_check=unknown\npeer_runtime=unknown\n");
         }
         data.push_str(&network_summary(&stats, session.send_errors()));
-    } else if let Some(previous) = &c.last_network {
-        data.push_str(previous);
-        if let Some(last) = &c.last_compatibility {
-            data.push_str("compatibility_scope=last_sample\n");
-            data.push_str(&last.export());
-        }
     }
-    std::fs::write(path, data).map_err(|_| "Could not write diagnostics")?;
-    Ok("Saved bc_coop_diagnostics.txt in logs".into())
+    data
+}
+
+// A closed reason can be supplied by a peer. Never forward its text.
+fn status_category(status: &coop_net::Status, stats: &NetStats) -> &'static str {
+    use coop_net::Status;
+    match status {
+        Status::Closed(_) if stats.join_refusals > 0 => "refused",
+        Status::Closed(_) if stats.join_timeouts > 0 => "join_timeout",
+        Status::Closed(_) => "closed",
+        Status::Connected => "connected",
+        Status::Waiting | Status::Connecting if stats.recovering => "recovering",
+        Status::Waiting => "waiting",
+        Status::Connecting => "connecting",
+    }
 }
 
 // Never include endpoint addresses, session IDs, player names or free-text errors.
 pub(crate) fn network_summary(st: &NetStats, errors: u64) -> String {
-    let ms = |d: Option<Duration>| d.map_or_else(|| "none".to_owned(), |t| t.as_millis().to_string());
-    format!("state_stalls={}\nlast_state_gap_ms={}\nlast_rejoin_ms={}\nnetwork={}\nhello_attempts={}\nprobes_out={}\nprobes_in={}\nunreachable={}\ntimeouts={}\npeer_restarts={}\n",
-        st.state_stalls, ms(st.last_state_gap), ms(st.last_rejoin),
-        stats_line(st, errors), st.hello_attempts, st.punch_sent, st.punch_received, st.closed_replies, st.timeouts, st.peer_restarts)
+    let ms = |d: Option<Duration>| d.map_or_else(|| "unknown".to_owned(), |t| t.as_millis().to_string());
+    let route = match st.route {
+        Some("Relay") => "Relay",
+        Some("Discovering") => "Discovering",
+        Some("Direct UDP") => "Direct UDP",
+        None if st.states > 0 || st.last_pong.is_some() => "Direct UDP",
+        _ => "unknown",
+    };
+    let number = |v: Option<f32>| v.filter(|x| x.is_finite()).map_or_else(|| "unknown".to_owned(), |x| format!("{x:.1}"));
+    let mut text = format!("route={route}\nworker={}\nframe_stalls={}\nlongest_frame_ms={}\nstate_stalls={}\nlast_state_gap_ms={}\nlast_rejoin_ms={}\nexpired_effects={}\npoll_limits={}\nqueue_peak={}\nqueue_drops={}\nmerged_refreshes={}\n",
+        st.threaded, st.frame_stalls, ms(st.longest_frame_gap), st.state_stalls, ms(st.last_state_gap), ms(st.last_rejoin),
+        st.expired_effects, st.poll_limits, st.queue_peak, st.queue_drops, st.merged_requests);
+    text.push_str(&format!("join_refusals={}\njoin_timeouts={}\n", st.join_refusals, st.join_timeouts));
+    text.push_str(&format!("hello_attempts={}\nprobes_out={}\nprobes_in={}\nunreachable={}\ntimeouts={}\npeer_restarts={}\nsend_errors={errors}\nnetwork_recoveries={}\nrefusals={}\ninvalid_packets={}\nroute_changes={}\n",
+        st.hello_attempts, st.punch_sent, st.punch_received, st.closed_replies, st.timeouts, st.peer_restarts,
+        st.recoveries, st.refused, st.bad, st.route_changes));
+    text.push_str(&format!("rtt_average_ms={}\njitter_ms={}\ngap_pct={}\nsent_bytes={}\nreceived_bytes={}\nstates={}\nmissed={}\nlate={}\n",
+        number(st.rtt_avg_ms), number(st.jitter_ms), number(st.recent_gap_pct), st.sent_bytes, st.received_bytes,
+        st.states, st.states_missed, st.states_late));
+    text
+}
+
+#[test]
+fn report_does_not_copy_free_text_or_overwrite() {
+    let secret = "private-canary";
+    let stats = NetStats { route: Some(secret), coordinator: Some(secret), mapping: Some(secret),
+        timeouts: 2, refused: 1, ..Default::default() };
+    let text = network_summary(&stats, 1);
+    assert!(!text.contains(secret));
+    assert!(text.contains("jitter_ms=unknown"));
+    assert!(network_summary(&NetStats::default(), 0).contains("route=unknown"));
+    assert!(crate::budget::Budget::default().summary().contains("avg_ms=unknown"));
+    let dir = std::env::temp_dir().join(format!("bc-report-test-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    save_report(&dir,"original").unwrap();
+    save_report(&dir,&text).unwrap();
+    let first = dir.join("bc_coop_diagnostics.txt");
+    let second = dir.join("bc_coop_diagnostics_001.txt");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(),"original");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(),text);
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn failed_exports_and_closed_reasons_never_echo_inputs() {
+    let secret = "private-canary";
+    let reason = coop_net::Status::Closed(format!("{secret} 203.0.113.7:41322 C:\\Users\\{secret}"));
+    for (refused, timeout, expected) in [(1,0,"refused"), (0,1,"join_timeout"), (0,0,"closed")] {
+        let st = NetStats { join_refusals: refused, join_timeouts: timeout,
+            route: Some(secret), mapping: Some(secret), coordinator: Some(secret),
+            jitter_ms: Some(f32::NAN), requested_port: Some(41322), ..Default::default() };
+        assert_eq!(status_category(&reason, &st), expected);
+        let text = network_summary(&st, 0);
+        assert!(text.contains("jitter_ms=unknown"));
+    assert!(network_summary(&NetStats::default(), 0).contains("route=unknown"));
+    assert!(crate::budget::Budget::default().summary().contains("avg_ms=unknown"));
+        assert!(!text.contains(secret) && !text.contains("41322"));
+    }
+    let fail = std::env::current_exe().unwrap().join(secret);
+    assert_eq!(save_report(&fail,secret).unwrap_err(),"Could not create report in logs");
 }
 
 #[test]
@@ -176,6 +304,8 @@ pub(crate) fn header(m: &Mod, c: &Coop) {
     dlog!(Info, "mod", "Bonnie & Clyde {} (protocol {PROTOCOL}), built {}", env!("CARGO_PKG_VERSION"), debug::utc(build));
     dlog!(Info, "mod", "this PC's clock {}, {} {}, process {}", debug::utc(debug::unix_ms()), std::env::consts::OS, std::env::consts::ARCH, std::process::id());
     match vicehook::describe() {
+        Some(host) if crate::runtime::wingvin() => dlog!(Info, "mod", "native plugin {host}, threaded transport"),
+        Some(host) if crate::runtime::vodka() => dlog!(Info, "mod", "VODKA standalone {host}, threaded transport"),
         Some(host) => dlog!(Info, "mod", "running as a ViceHook plugin: {host}; the link is read each frame"),
         None => dlog!(Info, "mod", "running as a larp mod (larp-mod-api {})", larp_mod_api::VERSION),
     }

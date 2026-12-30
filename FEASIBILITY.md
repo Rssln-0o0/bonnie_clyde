@@ -1,5 +1,7 @@
 # Jason + Lucia story co-op on top of SixM: feasibility
 
+> **Historical research.** Bonnie & Clyde supports free roam. Story co-op is outside the project scope. [Start here](README.md).
+
 Source studied: https://github.com/traidy2222/sixm @ `bf80927` (2026-12-13), protocol p11 / build 185+. GPL-3.0-or-later, so a fork must stay GPL.
 
 ## 1. What SixM actually is

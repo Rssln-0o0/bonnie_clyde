@@ -1,10 +1,10 @@
 # P1 shared free roam
 
-Use matching protocol 10 builds for shared free roam.
+Use matching protocol 11 builds for shared free roam.
 
 ## Starting a session
 
-Free Roam is automatic in 0.3.0. Both players advertise available features when connected. A legacy Classic peer with no feature flags gets basic player and vehicle sync. Other shared features require matching support. Automatic fence credits always require consent from both players.
+Free Roam is automatic in v0.4.0. Both players advertise available features when connected. Shared features require matching support. Automatic fence credits always require consent from both players.
 
 Check the host's shared wanted setting. Free Roam respects that rule. Time and weather still follow the guest's sync setting. Choose separate test saves. Free Roam skips the mod's story save exchange, but the game can still autosave.
 
@@ -36,7 +36,7 @@ A single existing `billionaireredintro` thread may persist across a join. Change
 
 The initial list covers catalogued mission names beginning with intro, airportheist, bankheist, billionaire, finalchapter or finalecontinue. Manual mission tags add to the list. Ambient tags and explicit follow exceptions take precedence over the built-in list. Heuristic guesses never pause sync. Unlisted missions can still start. This needs review against live script logs.
 
-## Partner recovery in 0.3.0
+## Partner recovery in v0.4.0
 
 Open **Diagnostics → World sync** on both PCs. Compare **Partner here**, **You on their PC**, **Character** and **Vehicle**. A spawn report only confirms a local game entity. It cannot establish that the other player sees a correctly rendered outfit.
 

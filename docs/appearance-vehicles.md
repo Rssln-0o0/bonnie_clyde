@@ -1,8 +1,12 @@
-# Appearance and vehicle validation
+# Outfits and personal vehicles
 
-Use backup saves and a trusted peer with matching protocol 10 builds. Use the same ViceHook and game builds. In 0.3.0 the option defaults on where supported. Existing saved choices take precedence. Check the menu path in the [README](../README.md).
+Use the same v0.4.0 package on both PCs. Check **Advanced → Synchronization** for the available outfit and vehicle options. Keep **Partner vehicles** enabled for car changes. Saved settings take precedence. Meet nearby on foot for clothes or have the owner drive for vehicle changes.
 
-## Two-player checks for 0.3.0
+**What to expect.** The two PCs negotiate which options they both support. ViceHook uses its own exports. Other runtimes can use the built-in providers on a recognized game image. Hair and accessories depend on available item keys. Tattoos, makeup, paint presets and tint may differ. Plate text can be shared with a compatible partner while car sync is active.
+
+If the other player has the default outfit, check **Diagnostics → Session compatibility** first. Try **Diagnostics → Recovery and feedback → Resync tools → Resync outfits and parts**. Check that both players support the feature before changing settings. [More recovery options](guide.md#recover-sync-without-leaving)
+
+## Two-player checks on backup saves
 
 1. Start with the option off. Record frame times offline, while hosting alone and while connected on the same route. Enable it on just one PC and confirm both replicas remain visible. Then enable it on both and verify **Diagnostics → World sync → Outfits** reads **Negotiated**. Check stability during the first outfit load and after leaving.
 2. Join as Jason and Lucia wearing distinct outfits. Check both views, then change a top, hat and hairstyle. Remove the hat. Record missing and extra pieces separately. Repeat with roles reversed.

@@ -1,37 +1,16 @@
 # Play Bonnie & Clyde with a friend
 
-**One person hosts. The other joins.** If you play in different homes and neither of you has set up your router for the game, try Radmin VPN together first. If you already share a home network, skip the VPN.
+[Install or upgrade](install.md) · [Connection fixes](#connection-troubleshooting) · [Resync](#recover-sync-without-leaving) · [Feedback](#report-a-problem)
 
-[First game](#first-game) · [Already on v0.2.0?](#playing-on-v020) · [Something went wrong](#connection-troubleshooting) · [Report a problem](#report-a-problem)
-
-Compare the version at the bottom of each menu. In 0.3.0, open **Diagnostics → Session compatibility** to compare both build identifiers.
-
-## Synchronization in 0.3.0
-
-Open **Advanced → Synchronization** before connecting. Both players can choose which features to share. During a session the shared rows show what the two PCs agreed to use. NPC damage needs street traffic and NPCs. Robbery sites need objects and pickups.
-
-- **Environment** controls the host’s time and weather, rain and wind, explosions, fires and projectiles. These start on for fresh installs. Rain and wind require time and weather. If you notice stutter during fights, try disabling fires and explosions on both PCs first.
-- **Street details** includes experimental NPC controls. Leave weapon assignment, shot replay and its local damage option off during normal play. They can cause crashes or inconsistent damage.
-- **Restore sync defaults** applies the new profile after upgrading. Otherwise saved preferences take priority. This button leaves money settings and host rules alone. Automatic fence credits require both players to opt in each run.
-
-Use a backup save for experimental testing. To check preferences, disable one shared feature, restart the game and confirm the switch stayed off. Reconnect with your friend and check both menus.
-
-## Connect and capture in 0.3.0
-
-- Host a game and select a row in **Address to share** to copy it. Send it privately. For Radmin, pick the Radmin row.
-- Choose **Paste address and review**, check the address, then press **Enter** to join. Ctrl+V also replaces the address in direct and NAT fields. Copy only one IPv4 address, optionally followed by a colon and port. Type hostnames manually.
-- **Reconnect to last host** retries immediately. **Recent hosts** remembers up to five successful direct or NAT joins locally by numeric address and method. An older numeric last attempt can appear after upgrading. Check with the host if the address has changed.
-- History is on by default. Forget one entry, clear all, or disable **Remember hosts locally** to clear and stop saving. Addresses are plain text in settings. Clearing history leaves clipboard contents and logs alone.
-- Before recording, close address, details and diagnostic pages. Recent rows hide part of the IP. The editor and copy pages show it. Check a short clip for the menu and partner tag. If missing, turn on **Customization > Interface > Basic overlay** and try again. This uses simple text and rectangles for the menu and tag, preserving your theme for when you switch back. If both modes fail, try display capture on a private desktop. A recorder can capture before ViceHook draws.
-- Alt+Tab keeps the last valid overlay size while the game renders. A minimized or suspended game may stop producing frames.
+**One person hosts. The other joins.** Start with the same ZIP. RC2 shows the version and protocol together in the menu footer. A matching protocol alone does not guarantee identical builds. v0.3.0 uses protocol 10 and v0.4.0 uses protocol 11. Update both PCs together.
 
 ## First game
 
 ### 1. Get both PCs ready
 
-- Back up both saves. Install the **same mod ZIP** on both PCs using the [installation steps](../README.md#installation). Use matching game and runner versions while troubleshooting.
-- Load a save where you can walk around freely. Stay away from missions. Open the menu with **F1** on VODKA or **F7** on Larp.
-- Open **Connect** on both PCs. Free Roam is automatic in 0.3.0. If an older build shows a **Free Roam** switch, enable it on both PCs. Choose the same private **Session code**. You choose this code together. Capital letters matter. Use a fresh code you do not use anywhere else.
+- Back up both saves. Install the **same mod ZIP** on both PCs using the [installation steps](install.md). Use matching game and runner versions while troubleshooting.
+- Load a save where you can walk around freely. Stay away from missions. Open the menu with **F1** on VODKA, **F6** on WingVIn or **F7** on Larp.
+- Open **Connect** on both PCs. Free Roam is automatic. Choose the same private **Session code**. You choose this code together. Capital letters matter. Use a fresh code you do not use anywhere else.
 
 ### 2. Pick the row that fits you
 
@@ -54,22 +33,16 @@ For example, if the host sees `Wi-Fi   192.168.1.24:30140`, the friend types **`
 
 **Success looks like this.** Both menus say **Connected** and show the other player's name on the main screen. Meet within 250 metres and check **Diagnostics → World sync** before trying a robbery. A distant map marker alone does not mean the nearby world is shared.
 
-## Playing on v0.2.0
-
-The released v0.2.0 ZIP has earlier labels. You can still follow the same steps.
-
-- **Host** chooses **Host a session**. On the same home network, look for **LAN address** while waiting. For Radmin, read the host's address directly from the Radmin VPN window.
-- **Friend** chooses **Join by address...** and enters the host's address. Use **Rejoin** only if it hasn't changed.
-- **Direct connection (NAT punch)** is a separate method where both players need to enter addresses. Skip it for home networks and Radmin.
-- **Address to share**, the new connection hints and coordinator options are available in v0.3.0. Both players should use the same build.
-
 ## Connection troubleshooting
 
 Start with the symptom that matches your screen. Try one change at a time.
 
 | What happened? | Try this first | If that doesn't work |
 |---|---|---|
-| F1 does nothing | Load a playable save. On Larp use F7. Check [where the plugin belongs](../README.md#installation). | Close the game, check for duplicate co-op plugins and restart. On ViceHook, check whether `ViceHook.log` mentions `bc_coop.asi`. |
+| Menu does not open | Try F1 on VODKA, F6 on WingVIn or F7 on Larp. Check your saved key. Check [where the plugin belongs](install.md). | Close the game, check for duplicate co-op plugins and restart. On ViceHook, check whether `ViceHook.log` mentions `bc_coop.asi`. |
+| The footer shows a different version or no protocol | Check the archive name and both plugin directories. RC1 and older menus may lack the protocol label. | Exit fully and update from the same ZIP on both PCs. |
+| Switching loaders reset my controls | Check the new data directory and saved menu key. | Follow [move settings safely](install.md#switch-loaders-or-move-to-another-game-installation). |
+| The menu looks different on the other PC | The loader supplies the drawing interface. Compare the version and protocol instead of the artwork. | Check **Customization → Interface**. Some options depend on rendering support. |
 | We are both waiting | Both players may have chosen Host. | One player stays hosting. The other selects **Disconnect** and then **Join a friend**. |
 | No Radmin address appears | Check that both friends are online in the same Radmin network. Choose **Address to share → Refresh addresses**. | Read the host's address directly in Radmin. If you started Radmin after the game, restart the session with Radmin already connected. |
 | Joining counts down, then fails or says no reply | Check that the host is still waiting. Compare every digit with the host's current address. If it changed, enter it again instead of retrying the old one. | On the same network, leave guest Wi-Fi and check the game is allowed through the host's firewall on the trusted network. In different homes, try the Radmin steps above. |
@@ -77,39 +50,17 @@ Start with the symptom that matches your screen. Try one change at a time.
 | Wrong session code | The host answered. Check spelling and capitalization on both PCs. | Disconnect, clear the old code completely on both PCs, set the same new code, then host again. |
 | Different protocol or build | Compare the ZIP filenames, including any build suffix. | Close both games and reinstall from the same archive. Check that there is only one copy of the plugin on each PC. |
 | Session full | Only two players can connect. Ask the previous guest to leave. | Have the host disconnect and start a fresh session. |
-| Port busy or denied | Close any extra copy of the game or test bot and try hosting again. | In v0.3.0, the host can change **Connect → Advanced → Local UDP port** before hosting. Send the updated address including the new number. |
+| Port busy or denied | Close any extra copy of the game or test bot and try hosting again. | The host can change **Connect → Advanced → Local UDP port** before hosting. Send the updated address including the new number. |
 | Connected but no partner or shared traffic | Check **Diagnostics → World sync**. Compare **Partner here** with **You on their PC**. Meet within 250 metres for shared traffic. | Open **Diagnostics → Recovery and feedback → Resync tools** and try **Refresh partner on foot** or **Resync nearby world** if available. |
 | A player disappears while loading | Let the game finish loading. Give the connection time to recover. | If the session ends, check that the host is still waiting. Retry the last address only if it hasn't changed. |
-| The session ends near a mission | Move both players away from story triggers. Older versions can disconnect. On 0.3.0, return to free roam and wait for sync to resume. | Load a free-roam save on both PCs and try again away from the mission. |
-| The host's game closes when a friend joins | Save both logs before another attempt. Record whether either player saw **Connected**. | Compare game, runner and mod builds. Remove other multiplayer plugins for the test. If it repeats, stop and report the crash. Changing network settings alone may not help. |
+| The session ends near a mission | Move both players away from story triggers. Older versions can disconnect. Return to free roam and wait for sync to resume. | Load a free-roam save on both PCs and try again away from the mission. |
+| The host's game closes when a friend joins | Keep existing logs private. Save a report on the other PC if it is still running. Record whether either player saw **Connected**. | Compare game, runner and mod builds. Remove other multiplayer plugins for the test. If it repeats, stop and report the crash. Changing network settings alone may not help. |
 
-In 0.3.0, **Spawned** means the other PC reported an active replica. **No report** can mean an older build, a stale connection or a character still loading. **Replica problem** indicates a missing, hidden, disabled or misplaced replica. If it persists, stand on foot outside a cutscene, mark the same moment on both PCs and save both diagnostics.
+**Spawned** means the other PC reported an active replica. **No report** can mean an older build, a stale connection or a character still loading. **Replica problem** indicates a missing, hidden, disabled or misplaced replica. If it persists, stand on foot outside a cutscene, mark the same moment on both PCs and save both diagnostics.
 
-In v0.3.0, open **Connect → Details (may show IP)** for the full message. **Try this** gives a short suggestion. For players managing their own router or coordinator, see [advanced network setup](p2-network.md).
+Open **Connect → Details (may show IP)** for the full message. **Try this** gives a short suggestion. For players managing their own router or coordinator, see [advanced network setup](p2-network.md).
 
-## Report a problem
-
-On both PCs open **Diagnostics → Recovery and feedback → Export anonymous report** before starting another session. Look for `bc_coop_diagnostics.txt` beside the logs. Version 0.3.0 keeps the latest network summary after a disconnect. If the game crashed, save the existing logs instead.
-
-Copy this into a [GitHub issue](https://github.com/Rssln-0o0/bonnie_clyde/issues). Attach the two reports labelled host and guest if available.
-
-```text
-Mod ZIP on each PC:
-Game, runner and hook versions on each PC:
-Same home network, Radmin, or another setup:
-What the host saw:
-What the friend saw:
-Did either screen say Connected?
-Last action before the problem:
-What changed when you swapped hosts?
-```
-
-Remove addresses, codes, passwords, keys, player names and personal paths from screenshots or logs before posting. Never upload a save just to diagnose a connection.
-
-For historical commands and older defaults, see the [original feature reference](legacy-guide.md).
-
-
-## Session compatibility in 0.3.0
+## Session compatibility
 
 Open **Diagnostics → Session compatibility** before joining to check your setup. While connected you can also open **Connect → Session compatibility**. Allow a few seconds for the other PC to reply.
 
@@ -125,10 +76,10 @@ Open **Diagnostics → Session compatibility** before joining to check your setu
 
 The guest decides whether to follow host weather and wind. The report shows that preference separately from shared channels. Matching settings are not required for every option.
 
-Both updated PCs share numeric ViceHook and game build information when available, API and scanner availability, weather preferences and effect switches in existing ping replies. The report does not send an extra packet or change connection rules. The anonymous export includes fixed comparison labels instead of the partner's free-text build string. After disconnect, a saved compatibility section marked `last_sample` describes the previous pairing. Export before starting a new session.
+Both updated PCs share numeric ViceHook and game build information when available, API and scanner availability, weather preferences and effect switches in existing ping replies. The report does not send an extra packet or change connection rules. The local report includes fixed comparison labels instead of the partner's free-text build string. After disconnect, a saved compatibility section marked `last_sample` describes the previous pairing. Export before starting a new session.
 
 
-## Recover sync without leaving in 0.3.0
+## Recover sync without leaving
 
 Open **Diagnostics → Recovery and feedback → Resync tools** on the PC showing the problem. Wait for fresh player updates and finish loading or boarding first. Use matching builds for two-way snapshot requests.
 
@@ -141,3 +92,55 @@ Open **Diagnostics → Recovery and feedback → Resync tools** on the PC showin
 | Resync everything | Try each eligible action once. On foot the vehicle action is normally skipped. In a vehicle the character rebuild is skipped. |
 
 A five-second cooldown follows accepted manual requests. Incoming snapshot requests have a separate five-second limit. The result lists scheduled work. It cannot confirm delivery or a successful in-game repair. If a problem persists, mark the moment and export diagnostics from both PCs.
+
+## Synchronization
+
+Open **Advanced → Synchronization** before connecting. Both players can choose which features to share. During a session the shared rows show what the two PCs agreed to use. NPC damage needs street traffic and NPCs. Robbery sites need objects and pickups.
+
+- **Environment** controls the host’s time and weather, rain and wind, explosions, fires and projectiles. These start on for fresh installs. Rain and wind require time and weather. If you notice stutter during fights, try disabling fires and explosions on both PCs first.
+- **Street details** includes experimental NPC controls. Leave weapon assignment, shot replay and its local damage option off during normal play. They can cause crashes or inconsistent damage.
+- **Restore sync defaults** applies the new profile after upgrading. Otherwise saved preferences take priority. This button leaves money settings and host rules alone. Automatic fence credits require both players to opt in each run.
+
+Use a backup save for experimental testing. To check preferences, disable one shared feature, restart the game and confirm the switch stayed off. Reconnect with your friend and check both menus.
+
+## Connect and capture
+
+- Host a game and select a row in **Address to share** to copy it. Send it privately. For Radmin, pick the Radmin row.
+- Choose **Paste address and review**, check the address, then press **Enter** to join. Ctrl+V also replaces the address in direct and NAT fields. Copy only one IPv4 address, optionally followed by a colon and port. Type hostnames manually.
+- **Reconnect to last host** retries immediately. **Recent hosts** remembers up to five successful direct or NAT joins locally by numeric address and method. An older numeric last attempt can appear after upgrading. Check with the host if the address has changed.
+- History is on by default. Forget one entry, clear all, or disable **Remember hosts locally** to clear and stop saving. Addresses are plain text in settings. Clearing history leaves clipboard contents and logs alone.
+- Before recording, close address, details and diagnostic pages. Recent rows hide part of the IP. The editor and copy pages show it. Check a short clip for the menu and partner tag. If missing and the option is available, turn on **Customization > Interface > Basic overlay** and try again. This uses simple text and rectangles for the menu and tag, preserving your theme for when you switch back. If both modes fail, try display capture on a private desktop. A recorder can capture before ViceHook draws.
+- Alt+Tab keeps the last valid overlay size while the game renders. A minimized or suspended game may stop producing frames.
+
+## Default controls
+
+| Action | Input |
+|---|---|
+| Open or close the menu | F1 on VODKA, F6 on WingVIn, F7 on Larp, or right shoulder + D-pad left |
+| Navigate and confirm | Arrow keys and Enter, or D-pad and A |
+| Back | Backspace or B |
+| Revive, ride or accept | H |
+| Ping | J |
+| Mark a problem in both logs | Home on VODKA and WingVIn, F8 on Larp |
+
+The menu requests exclusive gameplay input while open, including text entry. **The world keeps running.** Find cover before opening it during combat. Bindings are under **Advanced → Settings and controls**.
+
+### Loot and fencing
+
+In **Partner actions → Loot and fencing**, choose **Set my bag count and value**. Each carrier records their **own current total**. For two bags worth $3,000 combined, enter `2 3000`. Enter `0 0` to clear your bags. The console equivalent is `mod coop loot bags 2 3000`. Repeating this replaces your previous entry. Both players see the combined total.
+
+**Automatic fence credits are off by default.** The mod counts balance changes for diagnostics. A balance change alone does not identify a sale. For a first test, leave credits and ordinary earnings splitting off. Compare both balances with the actual notification.
+
+For a payout test on separate saves, both players must enable **Advanced → Synchronization → Automatic fence credits** before connecting. Fence your bags in-game and select **Watch my fence payment** (`mod coop loot fence`) before the game pays you. The mod watches for a single matching increase in your character's money. If detected, the intended result is $3,000 each. Declaring bags alone does not award cash. Only one batch per carrier can be pending.
+
+Check **Combined** or use `mod coop loot status` to check totals or **Cancel payment watch** (`mod coop loot cancel`) to stop watching an unmatched deposit. Fees, spending, equal unrelated earnings or a separate bank balance can cause missed or incorrect credits. The ledger does not transfer physical bags. After a link loss, check **Last interrupted loot** in Recovery and feedback. This local reminder expires when the session ends. Verify both balances before re-entering totals. Deposits are never automatically restored after disconnect. Read the [robbery and payment notes](p2-robberies.md) before testing.
+
+
+## Report a problem
+
+1. On each PC open **Diagnostics → Network**. Note whether the connection stalled or just felt delayed. High round-trip time alone does not prove packet loss.
+2. Open **Diagnostics → Recovery and feedback → What gets exported?** Then choose **Save local diagnostics**. In v0.3.0 the button is **Export anonymous report**. No upload occurs.
+3. Look in the [loader’s data folder](install.md#switch-loaders-or-move-to-another-game-installation) under `logs`. The first file is `bc_coop_diagnostics.txt`. Later exports use numbered filenames. Export after a disconnect before starting another session or closing the game. An unsaved snapshot may be lost in a crash.
+4. Review both files. Label them host and guest outside the files. Submit a [playtest report](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with each loader version, the archive name, connection method, steps, both views and whether swapping hosts helped.
+
+Never post codes, addresses, raw logs, crash dumps, personal paths or saves. Reports contain aggregate traffic and timing data. RTT percentiles cover up to 128 recent samples. The game cannot always distinguish a VPN from another UDP route.

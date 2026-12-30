@@ -1,5 +1,7 @@
 # Testing world sync with a real partner (about 45 minutes)
 
+> **Earlier development reference.** This page records the build or experiment named below. For current [installation and migration](install.md), [first session](guide.md) or [candidate validation](p8-validation.md), follow the linked guides.
+
 This checks protocol 9, everything in [world-sync.md](world-sync.md): the guest's explosions and fires
 going to the host, the host's fires, NPC aim and shots, car doors/tyres/windows, ped tasks, rain and
 wind, and doors. Much of it has

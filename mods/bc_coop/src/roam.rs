@@ -95,6 +95,13 @@ impl Phase {
     }
 }
 
+#[derive(PartialEq)]
+struct DamageOwner {
+    player: larp_mod_api::Guid,
+    model: u64,
+    vehicle: Option<(u64, u32, i8)>,
+}
+
 #[derive(Default)]
 pub struct Roam {
     pub phase: Phase,
@@ -106,8 +113,13 @@ pub struct Roam {
     area: Bubble,
     hits: std::collections::VecDeque<(u16, i32, u32)>,
     pub health: Option<i32>,
+    losses: std::collections::VecDeque<(std::time::Instant,i32)>,
+    pub late_matches: u64,
     pub suppressed: u64,
-    live: std::collections::VecDeque<(u32, std::time::Instant)>,
+    live: std::collections::VecDeque<(u32, std::time::Instant, [f32; 3])>,
+    owner: Option<DamageOwner>,
+    pub displaced_hits: u64,
+    pub expired_hits: u64,
     // Keep the guard through loading screens and distance changes.
     pub guard_story: bool,
     pub local_guard: Guard,
@@ -181,8 +193,7 @@ impl Roam {
         }
         self.phase = phase;
         if !self.combat() || !me.is_some_and(|s| !s.dead && !s.has(coop_net::flags::DOWNED | coop_net::flags::SPECTATING)) {
-            self.health = None;
-            self.live.clear();
+            self.invalidate_hits();
         }
     }
 
@@ -239,18 +250,72 @@ impl Roam {
     }
 
     // Only accept hits against a real snapshot from this continuous live interval.
-    pub fn note_sent(&mut self, seq: u32) {
+    pub fn note_sent(&mut self, seq: u32, pos: [f32; 3]) {
         if self.combat() {
             if self.live.len() >= 64 {
                 self.live.pop_front();
             }
-            self.live.push_back((seq, std::time::Instant::now()));
+            self.live.push_back((seq, std::time::Instant::now(), pos));
+        }
+    }
+
+    pub fn track_owner(&mut self, player: larp_mod_api::Guid, state: &PlayerState) {
+        let next = DamageOwner { player, model: state.model,
+            vehicle: state.vehicle.as_ref().map(|v| (v.model, v.instance, v.seat)) };
+        let warped = self.live.back().is_some_and(|(_, at, pos)| {
+            let [x,y,z] = *pos;
+            (state.pos[0]-x).hypot(state.pos[1]-y).hypot(state.pos[2]-z)
+                > 8.0 + 150.0 * at.elapsed().as_secs_f32()
+        });
+        if warped || self.owner.as_ref() != Some(&next) {
+            self.invalidate_hits();
+            self.owner = Some(next);
+        }
+    }
+
+    // Observation only. Displacement is not evidence of a hit. Never rewind
+    // the game, and never export historical coordinates or entity handles.
+    pub fn observe_hit(&mut self, snapshot: u32) {
+        if let Some((_,_,then)) = self.live.iter().find(|x| x.0 == snapshot)
+            && let Some((_,_,now)) = self.live.back()
+            && (then[0]-now[0]).hypot(then[1]-now[1]) > 2.0 {
+            self.displaced_hits += 1;
         }
     }
 
     pub fn invalidate_hits(&mut self) {
         self.health = None;
         self.live.clear();
+        self.losses.clear();
+    }
+
+    // Receipt time and the referenced local snapshot use the same monotonic clock.
+    // A loss is evidence only when the game also identifies the matching NPC.
+    pub fn observe_loss(&mut self, hp: Option<i32>, now: std::time::Instant) {
+        let old = self.health;
+        self.health = hp;
+        self.losses.retain(|(t,_)| now.saturating_duration_since(*t) <= HIT_WINDOW);
+        match old.zip(hp) {
+            Some((before, after)) if before > after => {
+                if self.losses.len() >= 24 { self.losses.pop_front(); }
+                self.losses.push_back((now, before.saturating_sub(after)));
+            }
+            Some((before, after)) if before == after => (),
+            _ => self.losses.clear(),
+        }
+    }
+
+    pub fn match_loss(&mut self, snapshot:u32, amount:i32, now:std::time::Instant, window:Duration) -> bool {
+        let Some(&(_,sent,_)) = self.live.iter().find(|x| x.0==snapshot) else {return false};
+        if amount<=0 || now.saturating_duration_since(sent)>HIT_WINDOW {return false}
+        for (at,remaining) in &mut self.losses {
+            if *at >= sent && now.saturating_duration_since(*at)<=window.min(HIT_WINDOW) && *remaining>=amount {
+                *remaining-=amount;
+                if *at<now {self.late_matches+=1;}
+                return true;
+            }
+        }
+        false
     }
 
     pub fn first_hit(&mut self, key: (u16, i32, u32)) -> bool {
@@ -261,7 +326,7 @@ impl Roam {
     }
 
     pub fn accepts(&self, snapshot: u32) -> bool {
-        self.combat() && self.live.iter().any(|&(seq, at)| seq == snapshot && at.elapsed() <= HIT_WINDOW)
+        self.combat() && self.live.iter().any(|&(seq, at, _)| seq == snapshot && at.elapsed() <= HIT_WINDOW)
     }
 
     pub fn sharing_nearby(&self) -> bool {
@@ -322,6 +387,41 @@ mod tests {
     }
 
     #[test]
+    fn ownership_and_teleports_invalidate_combat_history() {
+        let mut r=Roam::default();
+        let id=larp_mod_api::Guid{low:1,high:0};
+        let mut state=PlayerState::default();
+        r.track_owner(id,&state);
+        r.live.push_back((1,std::time::Instant::now(),[0.;3]));
+        r.live.push_back((2,std::time::Instant::now(),[4.,0.,0.]));
+        r.observe_hit(1);
+        assert_eq!(r.displaced_hits,1);
+        state.pos[0]=1000.;
+        r.track_owner(id,&state);
+        assert!(r.live.is_empty());
+        r.live.push_back((3,std::time::Instant::now(),state.pos));
+        state.vehicle=Some(coop_net::Vehicle::default());
+        r.track_owner(id,&state);
+        assert!(r.live.is_empty());
+    }
+
+    #[test]
+    fn delayed_npc_damage_can_only_consume_matching_loss_once() {
+        let mut r=Roam::default();
+        let now=std::time::Instant::now();
+        r.live.push_back((1,now,[0.;3]));
+        r.health=Some(100);
+        r.observe_loss(Some(90),now);
+        let later=now+Duration::from_millis(140);
+        assert!(!r.match_loss(2,10,later,HIT_WINDOW));
+        assert!(!r.match_loss(1,10,later,Duration::from_millis(100)));
+        assert!(r.match_loss(1,10,later,HIT_WINDOW));
+        assert!(!r.match_loss(1,10,later,HIT_WINDOW));
+        r.invalidate_hits();
+        assert!(r.losses.is_empty());
+    }
+
+    #[test]
     fn hits_require_a_recent_live_snapshot_and_two_capable_peers() {
         let mut r = Roam::default();
         let mut me = PlayerState { roam: ENABLED | STREET | PLAYER | COMBAT, ..Default::default() };
@@ -330,17 +430,17 @@ mod tests {
         assert!(!r.combat());
         peer.roam |= STREET | PLAYER | COMBAT;
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
-        r.note_sent(10);
+        r.note_sent(10, [0.; 3]);
         assert!(r.accepts(10) && !r.accepts(11));
         r.live.front_mut().unwrap().1 -= HIT_WINDOW + Duration::from_millis(1);
         assert!(!r.accepts(10));
-        r.note_sent(11);
+        r.note_sent(11, [0.; 3]);
         me.flags |= coop_net::flags::DOWNED;
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
         me.flags = 0;
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
         assert!(!r.accepts(11));
-        r.note_sent(12);
+        r.note_sent(12, [0.; 3]);
         peer.pos[0] = 400.0;
         r.update(Some(&me), Some(&peer), Some(Duration::ZERO));
         peer.pos[0] = 0.0;

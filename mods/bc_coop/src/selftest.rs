@@ -164,7 +164,7 @@ impl SelfTest {
         }
         let point = world::screen_point(m, Vector3::new(at.x, at.y, at.z + 1.15));
         self.add(format!("screen point over your head {point:?}"), verdict(point));
-        if vicehook::active() {
+        if crate::runtime::custom_hud() {
             self.add("\"co-op name tag test\" over your head?".into(), Outcome::Note);
         } else {
             self.add("names over heads need VODKA (ViceHook)".into(), Outcome::Note);

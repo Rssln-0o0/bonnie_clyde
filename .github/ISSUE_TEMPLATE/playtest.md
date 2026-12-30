@@ -1,26 +1,25 @@
 ---
 name: Playtest report
-about: Report an issue with a two-player session
+about: Report a connection, gameplay or menu problem
 title: "[Playtest] "
 ---
 
-**Build and setup**
+## Setup
 
-- Version and exact build strings on both PCs (the latest tag can change)
-- Runner, game version, input devices and connection type
-- Which player hosted, chosen roles and Free Roam settings
+- ZIP filename, version and protocol shown on each PC
+- Launcher and version on each PC, including ViceHook if used
+- Host and guest roles, controller or keyboard, direct network or Radmin
 
-**What happened**
+## Reproduction
 
-1. Starting location and action
-2. What the host saw
-3. What the guest saw
-4. What you expected and how often it happens
+1. What steps led to the problem?
+2. What did the host see? What did the guest see?
+3. What did you expect? Does swapping hosts or using Resync tools help?
 
-**Diagnostics**
+For menu issues include the display mode and UI scale. For loot describe missing or duplicated rewards without posting account balances.
 
-- Time to connect, route, session duration, state age, position error and warning count
-- Bug mark time and whether reconnecting helped
-- For loot, list both balances before and after, plus the actual fence payment
+## Optional diagnostics
 
-Attach only relevant redacted log excerpts. Remove IP addresses, session codes, real names and personal paths. Never upload saves or crash dumps publicly.
+Save on both PCs using **Diagnostics → Recovery and feedback → Save local diagnostics**. Older builds may say **Export anonymous report**. Attach only reviewed reports labelled host and guest. Describe the route separately.
+
+Keep names, IP addresses, connection codes, personal paths, raw logs, saves and crash dumps private. Crop screenshots before sharing.

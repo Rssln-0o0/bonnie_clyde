@@ -574,15 +574,12 @@ impl Lifecycle {
 pub struct Partner {
     stream: Lifecycle,
     before_peds: Vec<Guid>,
-    /// Half the round trip to the partner (s): with a state's age since it
-    /// arrived, how old it really is.
-    one_way_s: f32,
     ped: Slot,
     car: Slot,
     copy_instance: u32,
     before_cars: Vec<Guid>,
     left_at: Option<Instant>,
-    plate_attempt: bool,
+    plate_window: crate::car_style::PlateWindow,
     parked: bool,
     last_order: Option<(Instant, Order)>,
     last_seat_try: Option<Instant>,
@@ -668,13 +665,12 @@ impl Default for Partner {
         Partner {
             stream: Lifecycle::default(),
             before_peds: Vec::new(),
-            one_way_s: 0.0,
             ped: Slot::Empty,
             car: Slot::Empty,
             copy_instance: 0,
             before_cars: Vec::new(),
             left_at: None,
-            plate_attempt: false,
+            plate_window: Default::default(),
             parked: false,
             last_order: None,
             last_seat_try: None,
@@ -852,7 +848,7 @@ impl Partner {
             || !world::velocity(m, car).is_some_and(|s| s.x.hypot(s.y).hypot(s.z) <= 0.5)
         { return false; }
         self.looks = None;
-        self.plate_attempt = false;
+        self.plate_window = Default::default();
         self.last_seat_try = None;
         self.driving_on = None;
         true
@@ -866,7 +862,7 @@ impl Partner {
     fn forget_car(&mut self) {
         self.car = Slot::Empty;
         self.before_cars.clear();
-        self.plate_attempt = false;
+        self.plate_window = Default::default();
         self.parked = false;
         self.looks = None;
         self.boarding = None;
@@ -898,11 +894,6 @@ impl Partner {
         self.forget_car();
     }
 
-    /// The link's round trip, for how old their states really are.
-    pub fn set_round_trip(&mut self, rtt_ms: Option<f32>) {
-        self.one_way_s = rtt_ms.map_or(0.0, |ms| (ms / 2000.0).clamp(0.0, 0.3));
-    }
-
     /// The stand-in, once there is one.
     pub fn ped(&self) -> Option<Guid> {
         self.ped.guid()
@@ -921,9 +912,8 @@ impl Partner {
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, m: &Mod, me: Option<Guid>, state: Option<&PlayerState>, age: Option<Duration>, role: Option<Role>, local_scene: bool, rules: Rules, crowd: Option<&crate::crowd::Crowd>) {
         let (Some(s), Some(age)) = (state, age) else { return };
-        // Where they are now, not where they were when the state left: moved
-        // on along their velocity by its real age.
-        let mut ahead = predicted(s, (age.as_secs_f32() + self.one_way_s + SAMPLE_DELAY_S).min(PREDICT_MAX_S));
+        // Both replica paths receive one presentation pose from Transit.
+        let mut ahead = s.clone();
         self.motion.filter(&mut ahead, Instant::now(), local_scene || self.held || age > STALE);
         let s = &ahead;
         if self.held {
@@ -1898,7 +1888,7 @@ impl Partner {
                     self.before_cars = baseline;
                     let before = self.before_cars.iter().copied().find(|g| world::model_of(m, *g) == Some(v.model));
                     self.copy_instance = v.instance;
-                    self.plate_attempt = false;
+                    self.plate_window = Default::default();
                     if let Some(b) = before {
                         dlog!(Info, "partner", "a vehicle of the same model ({b}) is already at their spot: it will not be taken for the copy");
                     }
@@ -1930,6 +1920,7 @@ impl Partner {
                     Some(guid) => {
                         self.before_cars.clear();
                         self.car = Slot::Have { guid, model };
+                        self.plate_window = crate::car_style::PlateWindow::spawn(Instant::now());
                         if changed_car(model, self.copy_instance, v) {
                             self.let_go_of_car(m, me, ped, guid);
                             return;
@@ -1953,10 +1944,12 @@ impl Partner {
                 }
             }
         };
-        if v.seat == -1 && !self.plate_attempt && let Some(text) = &v.plate {
-            self.plate_attempt = true;
-            let applied = crate::vicehook::set_plate(car, text);
-            dlog!(Debug, "partner", "copy plate accepted: {applied}");
+        if self.plate_window.active() && !v.entering && v.seat == -1
+            && self.copy_instance == v.instance && v.instance != 0 && my_car != Some(car)
+            && let Some(text) = &v.plate
+            && world::model_of(m,car) == Some(v.model) && world::vacant_except(m,car,Some(ped))
+        {
+            self.plate_window.run(Instant::now(), car, text);
         }
         if self.boarding_wait(m, ped, car, v) { return; }
         let seated = self.seat(m, ped, car, v.seat);
@@ -2379,13 +2372,13 @@ mod tests {
     fn losing_a_car_invalidates_its_cached_identity_and_seat_state() {
         let mut p = Partner {
             car: Slot::Have { guid: Guid { low: 7, high: 1 }, model: 45 },
-            copy_instance: 19, last_seat_try: Some(Instant::now()), parked: true, plate_attempt: true,
+            copy_instance: 19, last_seat_try: Some(Instant::now()), parked: true, plate_window: crate::car_style::PlateWindow::spawn(Instant::now()),
             ..Default::default()
         };
         assert_eq!(p.copy_instance(), Some(19));
         p.forget_car();
         assert_eq!(p.copy_instance(), None);
-        assert!(!p.parked && !p.plate_attempt && p.last_seat_try.is_none());
+        assert!(!p.parked && !p.plate_window.active() && p.last_seat_try.is_none());
     }
 
 

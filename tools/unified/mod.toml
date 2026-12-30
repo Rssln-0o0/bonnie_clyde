@@ -1,0 +1,7 @@
+name = "Bonnie & Clyde"
+version = "0.4.0-rc.2"
+author = "Bonnie & Clyde"
+description = "Free roam for two players. F6 opens the menu by default. Match version and protocol with your friend. Enable only one copy."
+library = "bc_coop.dll"
+abi = "1.10"
+enabled = false

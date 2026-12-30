@@ -1,11 +1,20 @@
 # Development and testing
 
-Building the mod, testing it (alone, unattended or with a partner), reading its logs and making a
-release. To play, see the [README](../README.md); for every feature and command, the
-[full guide](guide.md).
+[Player setup](install.md) · [Two-player route](p8-validation.md) · [Private report comparison](../TESTING.md)
 
-The mod was called bc_coop, and its code still is: the crate, `bc_coop.asi`, the data folder and the
-logs. A renamed `.asi` would load beside an old one instead of replacing it, and lose its settings.
+## Build targets in v0.4.0
+
+Use Windows x64 MSVC and the toolchain specified by the selected build script. The ordinary Cargo target builds the ViceHook ASI and Larp library. The universal target also includes standalone VODKA and WingVIn. Renaming an ordinary DLL cannot add those runtime adapters.
+
+- For the ordinary target use the build below. Copy the DLL as bc_coop.asi for ViceHook. Never install the DLL beside that copy.
+- For the universal target see [build instructions](stage-2.5.md#rebuild). Use a clean Git checkout at the pinned SDK revision, Rust 1.98 or later and the dependencies cached for offline compilation. Keep the package version and mod.toml aligned.
+- The menu derives its label from the Cargo package version and coop-net protocol. Test the basic and styled renderer with the [ViceHook smoke host](../tools/vicehook-smoke/README.md).
+- Run cargo test --locked --workspace for regular checks. The optional BC_COOP_IMAGE fixture is read as a file by ignored compatibility tests. Run those tests only with a compatible local copy.
+- The [community matrix](p8-matrix.csv) tracks live results separately. Test binaries and launcher files do not belong in the Git repository.
+
+## Earlier tooling reference
+
+The remaining sections document the original developer workflow. Paths, feature defaults and release automation may refer to previous builds. Check scripts and their target directories before running installation or publishing commands. Use the current guides above for candidate testing.
 
 - [Build](#build)
 - [Testing each update](#testing-each-update)

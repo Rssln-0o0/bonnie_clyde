@@ -1,33 +1,37 @@
-# Bonnie & Clyde v0.3.0 · Free Roam and sync recovery
+# Bonnie & Clyde v0.4.0 RC2
 
-Download **bonnie-clyde-v0.3.0.zip** from Assets on both PCs. The source archives contain code only. This release uses protocol 10.
+**Release candidate for two-player free roam.** Both players need the same archive and protocol 11. v0.3.0 uses protocol 10. Back up saves and settings and test with a trusted friend. The game may autosave changes.
 
-> [!WARNING]
-> Back up both saves and use separate test saves. Play only with a trusted friend. Crashes, desync and permanent changes to money or world objects are possible. Avoid story missions and leave automatic fence credits off for your first session.
+## Choose one download
+
+- **VODKA with ViceHook** — download **Bonnie-Clyde-v0.4.0-RC2-ViceHook.zip**.
+- **WingVIn, standalone VODKA or Larp** — download **Bonnie-Clyde-v0.4.0-RC2-Universal.zip**. Use Universal on both PCs for mixed-loader tests.
+- The source archives are for developers. SHA256SUMS.txt covers the three project ZIPs.
+
+RC2 passed automated and mock-loader checks. Two-player validation is still open. Keep a backup of your working version.
 
 ## What changed
 
-- **Partner visibility and recovery.** The mod checks for missing partner replicas and retries recovery. If only one player can see the other, meet on foot within 120 m. On the affected PC, open **Diagnostics → Recovery and feedback → Resync tools → Refresh partner on foot**.
-- **Shared world.** Free Roam is automatic. Synchronization work adapts to activity. You can request fresh nearby world, outfit and vehicle data without leaving the session. Compare both PCs in **Diagnostics** if a feature appears to be missing.
-- **Easier connections.** Select an address to copy it. Your friend can paste and review it before joining. Recent hosts remembers up to five successful direct or NAT joins. Addresses are saved locally in plain text by default. Turn off **Remember hosts locally** to clear them and stop saving.
-- **Standalone menu.** Adjust menu size, partner tag size, theme and notifications under **Customization → Interface**. Alt+Tab preserves the last valid overlay size. Try **Basic overlay** if a recorder misses the menu or partner tag.
+- The menu footer shows the mod version and protocol side by side. On RC2 look for `v0.4.0-rc.2 | Protocol 11`. The ViceHook key picker retains its original choices.
+- Movement uses a bounded history of recent updates. Network profiles adapt to delivery conditions. Combat can use recent position history for firearms, melee and explosions. Long routes still add delay.
+- Standalone VODKA, WingVIn and Larp can process incoming traffic between game frames. ViceHook keeps frame-based polling for reload safety.
+- The two PCs compare available outfit, vehicle part and plate capabilities. Support depends on the loader, game build and individual item.
+- Local diagnostic reports separate network reconnects from synchronization repairs. Export still works after an ordinary disconnect, even with logging off.
 
-## Installation
+## Install or update
 
-1. Close the game. Back up your existing plugin and settings. Remove older copies and disable other multiplayer mods.
-2. Extract the ZIP. With ViceHook, place only `bc_coop.asi` in `VODKA\mods`. VISE users should use `VODKA\plugins` instead. For Larp, rename it to `bc_coop.dll` and install in `bin\mods`. Use one location only. The two EXEs are optional tools.
-3. Load a free-roam save. Open **F1** on VODKA or **F7** on Larp. Confirm both menus show **0.3.0**. Choose different protagonists and use the same private session code.
+Find the package that matches your loader. The dedicated ViceHook ZIP contains `bc_coop.asi`. The universal ZIP contains the DLL and launcher files. Use only one copy. Keep your data folder when replacing the plugin. Read the [installation and migration guide](https://github.com/Rssln-0o0/bonnie_clyde/blob/main/docs/install.md) or the instructions inside your ZIP.
 
-## Connectivity checklist
+## First session
 
-- One player chooses **Connect → Host a session → Address to share**. Select the address for your shared network and send it privately.
-- The other chooses **Connect → Paste address and review**, checks the address and presses **Enter**.
-- If direct internet play fails, join the same private Radmin VPN network and use the host’s Radmin address. A VPN cannot guarantee lower ping. See the [connection guide](https://github.com/Rssln-0o0/bonnie_clyde/blob/main/docs/guide.md#connection-troubleshooting).
+Open F1 on VODKA, F6 on WingVIn or F7 on Larp, unless you changed the key. Under **Connect** agree on a private session code. One player chooses **Host a session** and sends the correct address from **Address to share** privately. The other uses **Join a friend**. [Connection help](https://github.com/Rssln-0o0/bonnie_clyde/blob/main/docs/guide.md)
 
-## Known limits and feedback
+## Known limits
 
-Long-distance sessions can show delayed movement and corrections. Pausing, loading or suspending the game can interrupt networking. Recording software may miss both overlay modes. Story detection is incomplete. Police, loot, outfits and vehicle parts can differ between PCs. Garage ownership stays local.
+Stay away from story triggers. Detection can pause synchronization and cannot protect saves. Shared traffic is local to the players. A scripted safe, NPC response, cosmetic or delayed payout can differ between games. Leave experimental credits off. Real loader combinations, long sessions and recording need community confirmation.
 
-[Report a problem](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose) with both players’ roles, runtime versions, connection method and steps to reproduce it. Export reports on both PCs under **Diagnostics → Recovery and feedback → Export anonymous report**. Check files for private information before sharing. Keep addresses, codes and full logs private.
+## Feedback
 
-Based on [Wanted Together](https://github.com/TalonEye/gta6coop) by TalonEye and contributors. See LICENSE, ATTRIBUTION.md and NATIVES-LICENSE for credits and licensing.
+Use **Diagnostics → Recovery and feedback → Save local diagnostics** on both PCs. Review the files before [opening a playtest issue](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose). Include the package, both loaders, host, connection method and the first step where the players saw different results. Keep personal information and raw logs private.
+
+Based on [Wanted Together](https://github.com/TalonEye/gta6coop) by TalonEye and contributors. Maintained by Rssln-0o0. See the accompanying attribution and GPL license.

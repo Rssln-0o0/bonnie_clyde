@@ -93,7 +93,7 @@ impl Hud {
             self.last_blip = Some(Instant::now());
             self.blips(m, info.name, them, where_they_are);
         }
-        if vicehook::active() {
+        if crate::runtime::custom_hud() {
             self.name_tag(m, &info, them, where_they_are);
             if info.me.is_some_and(|p| !p.scene) {
                 if let Some((text, urgent)) = &info.prompt {

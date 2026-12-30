@@ -1,8 +1,8 @@
 # Optional internet assistance
 
-Ordinary Host, Join and NAT punch still work without external services. Assisted pairing requires compatible builds on both PCs. Gameplay stays on protocol 10. The assisted transport adds its own envelope, so an ordinary Join cannot connect to an assisted host.
+Ordinary Host, Join and NAT punch still work without external services. Assisted pairing requires compatible builds on both PCs. The v0.3.0 release uses protocol 10. Development builds of v0.4.0 require [protocol 11](p3-combat.md) on both PCs for every route. The assisted transport adds its own envelope, so an ordinary Join cannot connect to an assisted host.
 
-For a first game on Wi-Fi, Ethernet or Radmin VPN, use [the regular connection guide](guide.md) instead. In v0.2.5, open **Connect → Advanced** for these settings.
+For a first game on Wi-Fi, Ethernet or Radmin VPN, use [the regular connection guide](guide.md) instead. Open **Connect → Advanced** for these settings.
 
 ## Manual NAT punch
 
@@ -62,5 +62,5 @@ $env:BC_RELAY = '1'  # omit to prohibit forwarding
 - A healthy pair renews registration every five seconds. Entries expire after 20 seconds. An established direct route can continue through a coordinator outage. New discovery and relay forwarding need the service online.
 - After six seconds without a successful round trip the guest switches paths if all three participants allow relay. The host follows authenticated guest traffic. The guest retries the alternate path every six seconds until replies resume or the session ends. A changed mapped port updates routing. A changed process identity requires a fresh game handshake.
 - **No authenticated reply** means check the service address, key, clock and UDP access. **Waiting for peer** means the other slot has no current registration. Verify the players selected opposite roles. **Registration stale** means the last service response is at least 20 seconds old.
-- **Diagnostics → Network** shows RTT variation, gaps in player state sequence numbers, timeouts and recoveries. Sequence gaps can include reordered packets. The last disconnect reason stays local. **Diagnostics → Recovery and feedback → Export anonymous report** includes counters from the current or most recently ended session. Export before starting another session.
+- **Diagnostics → Network** shows RTT variation, gaps in player state sequence numbers, timeouts and recoveries. Sequence gaps can include reordered packets. The last disconnect reason stays local. **Diagnostics → Recovery and feedback → Save local diagnostics** includes counters from the current or most recently ended session. Export before starting another session.
 - For field testing, compare direct, assisted and VPN joins with the same mod and runner versions. Record time to join, selected route, round trips, state gaps and recovery after a short outage. Check both ends after a restart and a deliberate leave. Local simulations cannot establish internet success rates.

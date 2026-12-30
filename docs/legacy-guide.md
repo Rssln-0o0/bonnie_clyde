@@ -1,5 +1,7 @@
 # Legacy guide to Wanted Together
 
+> For current builds use [Install or update](install.md) and [Play with a friend](guide.md). The historical controls and defaults below may differ.
+
 This reference describes TalonEye's original menu and feature defaults. For Bonnie & Clyde, start with the [current guide](guide.md).
 
 Every feature, command and setting. To install the mod and start a session, see the

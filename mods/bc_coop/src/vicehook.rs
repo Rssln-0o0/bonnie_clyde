@@ -32,10 +32,19 @@ use crate::settings::Interface;
 static INTERFACE: Mutex<Interface> = Mutex::new(Interface::DEFAULT);
 
 pub(crate) fn set_interface(prefs: Interface) {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::set_interface(prefs); }
+        if crate::runtime::vodka() { return crate::standalone::set_interface(prefs); }
+    }
     *lock(&INTERFACE) = prefs;
 }
 
 pub(crate) fn supports_themes() -> bool {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() || crate::runtime::vodka() { return true; }
+    }
     vh().is_some_and(|v| v.shapes.is_some())
 }
 
@@ -159,6 +168,10 @@ const DOOR_OF: [u8; 122] = [
 /// game (docs/game-map-notes.md). This walks the same steps, each of which
 /// takes only its own short lock, and looks. `None`: another game build.
 pub fn door_can_be_asked(entity: larp_mod_api::Guid) -> Option<bool> {
+    #[cfg(unified)]
+    {
+        if crate::runtime::vodka() { return crate::standalone::door_can_be_asked(entity); }
+    }
     #[repr(C, align(16))]
     struct Id([u64; 2]);
     static SAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -209,6 +222,10 @@ const NO_SLOT: u32 = 0xff_fffe;
 /// near a point takes one for each thing found, and the game ends itself when
 /// none is left (docs/game-map-notes.md). `None`: another game build.
 pub fn free_holds(most: usize) -> Option<usize> {
+    #[cfg(unified)]
+    {
+        if crate::runtime::vodka() { return crate::standalone::free_holds(most); }
+    }
     static SAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let base = game_base()?;
     let at = base + HOLD_AT;
@@ -289,12 +306,19 @@ fn vh() -> Option<&'static Vh> {
 
 /// Read optional exports once on the game side, never from the UDP thread.
 pub(crate) fn compatibility() -> coop_net::Compatibility {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::compatibility(); }
+        if crate::runtime::vodka() { return coop_net::Compatibility {
+            vodka_build: crate::standalone::build_number(), ..Default::default()
+        }; }
+    }
     let Some(v) = vh() else { return coop_net::Compatibility::default() };
     let s = &v.style;
     coop_net::Compatibility {
         runtime: Some(((v.hook_version)(), (v.game_version)())),
         outfits: style_available(),
-        parts: s.parts.is_some() && s.fits.is_some() && s.add.is_some() && s.uninstall.is_some(),
+        parts: parts_available(),
         plates: s.plate.is_some() && s.set_plate.is_some(),
         ..Default::default()
     }
@@ -302,6 +326,11 @@ pub(crate) fn compatibility() -> coop_net::Compatibility {
 
 /// "ViceHook 0.3.3 on game 1794606036", for the log.
 pub fn describe() -> Option<String> {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::describe(); }
+        if crate::runtime::vodka() { return crate::standalone::describe(); }
+    }
     let v = vh()?;
     let h = (v.hook_version)();
     Some(format!("ViceHook {}.{}.{} on game build {}", h >> 16, (h >> 8) & 0xff, h & 0xff, (v.game_version)()))
@@ -316,10 +345,16 @@ pub extern "system" fn DllMain(module: Module, reason: u32, reserved: *mut c_voi
     const PROCESS_DETACH: u32 = 0;
     const PROCESS_ATTACH: u32 = 1;
     match reason {
-        PROCESS_ATTACH => attach(module),
+        PROCESS_ATTACH => {
+            #[cfg(unified)]
+            if module_path(module).is_some_and(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))) {
+                return crate::standalone::attach(module, reason, reserved);
+            }
+            attach(module)
+        },
         // With `reserved` set the process is ending: ViceHook may be gone
         // already, and Windows tears everything down anyway.
-        PROCESS_DETACH if reserved.is_null() => detach(module),
+        PROCESS_DETACH if reserved.is_null() && active() => detach(module),
         _ => {}
     }
     1
@@ -521,35 +556,7 @@ static INPUT: Mutex<Input> = Mutex::new(Input {
     pad_pressed: 0,
 });
 
-/// The character a key types on a US layout, or a control character for
-/// Enter, Backspace, Escape and Tab. Enough for addresses, codes and names.
-pub fn char_of(vk: u32, shift: bool) -> Option<char> {
-    const SHIFTED_DIGITS: &[u8; 10] = b")!@#$%^&*(";
-    let c = match vk {
-        0x08 => '\u{8}',
-        0x09 => '\t',
-        0x0D => '\r',
-        0x1B => '\u{1b}',
-        0x20 => ' ',
-        0x30..=0x39 if shift => SHIFTED_DIGITS[(vk - 0x30) as usize] as char,
-        0x30..=0x39 => char::from(b'0' + (vk - 0x30) as u8),
-        0x41..=0x5A if shift => char::from(b'A' + (vk - 0x41) as u8),
-        0x41..=0x5A => char::from(b'a' + (vk - 0x41) as u8),
-        0x60..=0x69 => char::from(b'0' + (vk - 0x60) as u8),
-        0x6E => '.',
-        0x6D => '-',
-        0xBA => if shift { ':' } else { ';' },
-        0xBB => if shift { '+' } else { '=' },
-        0xBC => if shift { '<' } else { ',' },
-        0xBD => if shift { '_' } else { '-' },
-        0xBE => if shift { '>' } else { '.' },
-        0xBF => if shift { '?' } else { '/' },
-        0xDB => if shift { '{' } else { '[' },
-        0xDD => if shift { '}' } else { ']' },
-        _ => return None,
-    };
-    Some(c)
-}
+use crate::runtime::char_of;
 
 extern "C" fn on_key(key: u32, _repeats: u16, _scan: u8, _extended: i32, _alt: i32, was_down: i32, up_now: i32) {
     let mut i = lock(&INPUT);
@@ -767,6 +774,11 @@ static DATA_DIR: OnceLock<CString> = OnceLock::new();
 /// `mods\bc_coop` beside ViceHook.dll. (Plugins run from copies in
 /// %TEMP%\ViceHook, so our own file's folder is not the place.)
 pub fn data_folder() -> PathBuf {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::data_folder(); }
+        if crate::runtime::vodka() { return crate::standalone::data_folder(); }
+    }
     // SAFETY: a NUL-ended wide string.
     let vh_module = unsafe { GetModuleHandleW(wide("ViceHook.dll").as_ptr()) };
     let base = if vh_module.is_null() { None } else { module_path(vh_module) };
@@ -930,6 +942,11 @@ static LABELS: Mutex<Vec<Label>> = Mutex::new(Vec::new());
 /// times the panel text size, in `rgba`. False outside ViceHook (larp has
 /// no way to draw text at a point).
 pub fn label(text: &str, x: f32, y: f32, scale: f32, rgba: u32) -> bool {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::label(text, x, y, scale, rgba); }
+        if crate::runtime::vodka() { return crate::standalone::label(text, x, y, scale, rgba); }
+    }
     if !active() {
         return false;
     }
@@ -1028,6 +1045,11 @@ struct Tag {
 static PARTNER_TAG: Mutex<Option<Tag>> = Mutex::new(None);
 
 pub fn partner_tag(text: &str, metrics: &str, [x, y]: [f32; 2], scale: f32, health: Option<f32>, urgent: bool) {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::partner_tag(text, metrics, [x, y], scale, health, urgent); }
+        if crate::runtime::vodka() { return crate::standalone::partner_tag(text, metrics, [x, y], scale, health, urgent); }
+    }
     *lock(&PARTNER_TAG) = Some(Tag { text: text.into(), metrics: metrics.into(), x, y, scale, health, urgent });
 }
 
@@ -1215,6 +1237,12 @@ mod tests {
 }
 
 mod style;
+pub(crate) fn parts_available() -> bool {
+    vh().is_some_and(|api| {
+        let s=&api.style;
+        s.parts.is_some() && s.fits.is_some() && s.add.is_some() && s.uninstall.is_some()
+    })
+}
 pub(crate) fn style_available() -> bool {
     vh().is_some_and(|api| {
         let s = &api.style;

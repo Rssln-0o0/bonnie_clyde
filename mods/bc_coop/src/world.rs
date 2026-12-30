@@ -262,6 +262,8 @@ pub enum Spawned {
 /// A ped of `model`: under ViceHook made at once, under larp queued with
 /// `CREATE_PED` (find it afterwards with [`closest_ped_of`]).
 pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> Spawned {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::can_spawn(m, model) { return Spawned::Refused; }
     if crate::vicehook::active() {
         let made = crate::vicehook::spawn_ped(model, at, heading_degrees);
         crate::debug::native("spawnPed", made.is_some());
@@ -275,6 +277,8 @@ pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> Sp
 /// is drawn): find the ped afterwards with [`closest_ped_of`]. First tried
 /// under ViceHook 2026-12-19.
 pub fn create_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> Spawned {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::can_spawn(m, model) { return Spawned::Refused; }
     if nat!(m, CREATE_PED, &ped_args(model, at, heading_degrees)).is_some() { Spawned::Queued } else { Spawned::Refused }
 }
 
@@ -296,6 +300,8 @@ pub fn clone_ped(m: &Mod, ped: Guid) -> Spawned {
 /// is not used: it finds what it made with `GET_CLOSEST_VEHICLE`, which
 /// froze the game (docs/game-map-notes.md).
 pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> Spawned {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::can_spawn(m, model) { return Spawned::Refused; }
     let mut s = Packed::new(14);
     s.u64(0, model)
         .u64(0x18, 0xffff_ffff_0000_0000)
@@ -331,7 +337,7 @@ const HOLDS_KEPT: usize = 700;
 
 /// Whether the game has room for another listing.
 pub fn room_to_list() -> bool {
-    !crate::vicehook::active() || crate::vicehook::free_holds(HOLDS_KEPT).is_none_or(|n| n >= HOLDS_KEPT)
+    !(crate::vicehook::active() || crate::runtime::vodka()) || crate::vicehook::free_holds(HOLDS_KEPT).is_none_or(|n| n >= HOLDS_KEPT)
 }
 
 /// Faster than this (m/s) nobody has the objects round them listed: each
@@ -610,6 +616,8 @@ pub fn cruise_speed(m: &Mod, ped: Guid, speed: f32) {
 }
 
 pub fn put_in(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::seat_free(m, vehicle, seat) { return; }
     let dead = |e: Guid| nat!(m, IS_ENTITY_DEAD, &Args::new().guid(e)).is_none_or(|r| r.bool());
     let ragdoll = nat!(m, IS_PED_RAGDOLL, &Args::new().guid(ped)).is_some_and(|r| r.bool());
     if !ragdoll && !dead(ped) && !dead(vehicle) {
@@ -635,6 +643,8 @@ fn out_of_vehicle(m: &Mod, ped: Guid) {
 /// crashes it (SixM, after GotTwoApples), so callers ask once and forget the
 /// guid.
 pub fn delete(m: &Mod, entity: Guid, vehicle: bool) {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::can_delete(m, entity, vehicle) { return; }
     if !exists(m, entity) {
         return;
     }
@@ -814,13 +824,17 @@ const AIM_REACH: f32 = 60.0;
 
 /// The point the player aims at: along the rendered camera's view.
 pub fn aim_point(m: &Mod) -> Option<Vector3> {
+    aim_ray(m).map(|(_, at)| at)
+}
+
+pub fn aim_ray(m: &Mod) -> Option<(Vector3, Vector3)> {
     let from = nat!(m, GET_FINAL_RENDERED_CAM_COORD, &Args::new())?.vector();
     let rot = nat!(m, GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2))?.vector();
     // Radians here (x pitch, z heading).
     let (pitch, heading) = (rot.x, rot.z);
     let reach = AIM_REACH * pitch.cos();
     let at = Vector3::new(from.x - heading.sin() * reach, from.y + heading.cos() * reach, from.z + AIM_REACH * pitch.sin());
-    (at.x.is_finite() && at.y.is_finite() && at.z.is_finite()).then_some(at)
+    (at.x.is_finite() && at.y.is_finite() && at.z.is_finite()).then_some((from, at))
 }
 
 /// A shot only seen and heard, with no damage: from `ped`'s chest to `at`.
@@ -1058,6 +1072,8 @@ pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
 /// Limit the replica animation so an interrupted entry cannot keep walking
 /// towards a car after the peer cancels.
 pub fn board_replica(m: &Mod, ped: Guid, car: Guid, seat: i8) -> bool {
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && !crate::wingvin::seat_free(m, car, i32::from(seat)) { return false; }
     nat!(m, TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(car).int(3000).int(i32::from(seat)).float(1.0).int(1)).is_some()
 }
 
@@ -1082,7 +1098,7 @@ pub fn wanted(m: &Mod, ped: Guid) -> Option<u8> {
 /// `(player, stars)`, unnamed in the lists (docs/game-map-notes.md): files a
 /// crime big enough for that many stars, on top of what the player has.
 /// `REPORT_POLICE_SPOTTED_PLAYER` gives a player without stars none.
-const SET_PLAYER_WANTED_LEVEL: u64 = 0x88C9_7E5E_37D8_2C5F;
+pub(crate) const SET_PLAYER_WANTED_LEVEL: u64 = 0x88C9_7E5E_37D8_2C5F;
 
 /// Raises `ped`'s wanted level to `stars` (at least one: [`clear_wanted`]
 /// takes them away).

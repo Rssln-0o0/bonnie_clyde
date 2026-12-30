@@ -562,6 +562,67 @@ fn an_older_build_is_told_both_versions() {
     assert_eq!(reason, format!("the host runs Bonnie & Clyde 0.1.0+123 (protocol {PROTOCOL}), you run an older build (protocol 3): use the same version"));
 }
 
+#[test]
+fn v11_rejects_v10_before_gameplay() {
+    assert_eq!(PROTOCOL, 11);
+    let host = Session::host_with(0, me("Host", Role::Jason, ""), quick()).unwrap();
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    raw.send_to(
+        &encode(&Msg::Hello {
+            protocol: 10,
+            name: "Old".into(),
+            role: None,
+            code: String::new(),
+            version: "0.3.0".into(),
+        }),
+        at(host.port()),
+    )
+    .unwrap();
+    let mut buf = [0; 2048];
+    let (n, _) = raw.recv_from(&mut buf).unwrap();
+    assert!(
+        matches!(decode(&buf[..n]),Some(Msg::Reject{reason}) if reason.contains("protocol 10") && reason.contains("protocol 11"))
+    );
+    assert!(host.view().partner.is_none());
+}
+
+#[test]
+fn reconnect_retires_previous_combat_namespace() {
+    let (host, guest) = connected();
+    let first = guest.stats().session_id.unwrap();
+    drop(guest);
+    assert!(until(|| host.view().status == Status::Waiting));
+    let second = Session::join_with(at(host.port()), me("Guest", Role::Lucia, ""), quick()).unwrap();
+    assert!(until(|| second.view().status == Status::Connected));
+    assert_ne!(second.stats().session_id.unwrap(), first);
+    assert_eq!(host.stats().session_id, second.stats().session_id);
+}
+
+#[test]
+fn combat_envelope_survives_udp_and_three_sends_deliver_once() {
+    use coop_net::combat::{Combat, Contact, Trace};
+    let (host, guest) = connected();
+    let fire = Combat {
+        wall: coop_net::wall_ms(),
+        snapshot: 10,
+        contact: Contact::Player {
+            amount: 5,
+            weapon: 1,
+            trace: Trace::Ray { origin: [0.; 3], aim: [0., 1., 0.], quiet: true },
+        },
+    };
+    let npc = Combat { wall: coop_net::wall_ms(), snapshot: 9, contact: Contact::Npc { attacker: 1, amount: 3 } };
+    assert!(!guest.send_combat(npc.clone()));
+    assert!(host.send_combat(npc.clone()));
+    assert!(guest.send_combat(fire.clone()));
+    assert!(until(|| host.stats().repeated_combat == 2 && guest.stats().repeated_combat == 2));
+    for (receiver, expected) in [(&host, fire), (&guest, npc)] {
+        let events = receiver.view_and_events().1;
+        assert!(matches!(events.as_slice(),[Event::Combat{data,..}] if *data==expected));
+    }
+}
+
 fn connected() -> (Session, Session) {
     let (host, guest) = pair("", "");
     assert!(until(
@@ -570,6 +631,28 @@ fn connected() -> (Session, Session) {
     host.events();
     guest.events();
     (host, guest)
+}
+
+#[test]
+fn worker_collects_motion_and_measures_rtt_without_game_frames() {
+    let (mut host, guest) = connected();
+    assert!(host.stats().threaded && guest.stats().threaded);
+    let mut sent = Vec::new();
+    for i in 1..=3 {
+        let state = PlayerState { pos: [i as f32, 0., 0.], ..Default::default() };
+        let seq = guest.send_state(&state).unwrap();
+        assert!(until(|| host.view().partner.and_then(|p| p.state_seq) == Some(seq)));
+        sent.push(seq);
+    }
+    assert!(until(|| host.stats().last_pong.is_some()));
+    let (view, _, batch) = host.motion_frame();
+    assert_eq!(batch.iter().map(|x| x.0).collect::<Vec<_>>(), sent);
+    assert_eq!(view.partner.unwrap().state_seq, sent.last().copied());
+    assert!(guest.stats().last_send_interval.is_some());
+    assert!(host.stats().oldest_motion_age.is_some());
+    assert!(host.motion_frame().2.is_empty());
+    host.close();
+    assert!(!host.stats().recovering);
 }
 
 #[test]

@@ -197,6 +197,7 @@ pub(super) struct Tracked {
     /// When it was last sent, and what it was then.
     sent_at: Option<Instant>,
     sent_as: Option<Ent>,
+    history: std::collections::VecDeque<(u32, crate::rewind::Pose)>,
 }
 
 #[derive(Default)]
@@ -258,6 +259,7 @@ impl Host {
                 shot_at: None,
                 sent_at: None,
                 sent_as: None,
+                history: Default::default(),
             },
         );
     }
@@ -302,7 +304,7 @@ impl Crowd {
         let interval = f.budget.interval(Job::Crowd, SAMPLE_EVERY);
         let discover = self.host.listed.is_none_or(|t| now.saturating_duration_since(t) >= interval)
             && f.budget.claim(Job::Crowd);
-        let sample = self.host.last.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY);
+        let sample = self.host.last.is_none_or(|t| now.saturating_duration_since(t) >= f.budget.broadcast(Job::Crowd, SAMPLE_EVERY));
         if !discover && !sample { return; }
         let my_car = world::vehicle_of(m, me);
         // The story's own copy of the guest's character, while the guest
@@ -570,6 +572,7 @@ impl Crowd {
             .iter()
             .map(|&i| self.host.tracked[&order[i]].id)
             .collect();
+        let round = self.host.round.wrapping_add(1);
         let mut ents = Vec::with_capacity(chosen.len());
         for i in chosen {
             let Some(t) = self.host.tracked.get_mut(&order[i]) else {
@@ -619,12 +622,21 @@ impl Crowd {
             // A stopped car can change passengers. A stationary officer can
             // change weapons or aim. Compare the complete wire snapshot.
             let still = t.vel[0].hypot(t.vel[1]) < 0.2 && t.vel[2].abs() < 0.2;
-            if !full && !due_to_send(
+            if cands[i].sent && !full && !due_to_send(
                 still && !fighting && t.sent_as.as_ref() == Some(&e),
                 t.sent_at.map(|at| now.saturating_duration_since(at)),
             ) {
                 continue;
             }
+            let pose = crate::rewind::Pose::entity(&e, now);
+            if !cands[i].sent || t.history.back().is_some_and(|(_, last)| !last.contiguous(pose))
+                || t.sent_as.as_ref().is_some_and(|old| old.car != e.car || old.seat != e.seat
+                    || (old.flags ^ e.flags) & ent::DEAD != 0)
+            {
+                t.history.clear();
+            }
+            if t.history.len() == 12 { t.history.pop_front(); }
+            t.history.push_back((round, pose));
             t.sent_at = Some(now);
             t.sent_as = Some(e.clone());
             if e.target != 0 {
@@ -639,7 +651,7 @@ impl Crowd {
             ents.push(e);
         }
         let choosing = self.host.chosen.len();
-        self.host.round = self.host.round.wrapping_add(1);
+        self.host.round = round;
         if full {
             self.host.force = false;
             self.host.full_at = Some(now);
@@ -883,6 +895,22 @@ impl Crowd {
             reads.push((w, !intact));
         }
         Some(acts::bits(reads))
+    }
+
+    pub(crate) fn blast_exposure(&self, start: Instant, when: Instant, now: Instant, center: [f32; 3], radius: f32) -> crate::rewind::Exposure {
+        let mut actors = crate::rewind::Exposure::default();
+        for id in &self.host.chosen {
+            if let Some(t) = self.host.by_id.get(id).and_then(|g| self.host.tracked.get(g)) {
+                actors.check(&t.history, start, when, now, center, radius);
+            }
+        }
+        actors
+    }
+
+    pub(crate) fn historical(&self, id: u16, model: u64, round: u32, when: Instant, now: Instant) -> Option<crate::rewind::Pose> {
+        let row = self.host.tracked.get(self.host.by_id.get(&id)?)?;
+        if row.model != model || !self.host.chosen.contains(&id) { return None; }
+        crate::rewind::pose_at(&row.history, round, when, now)
     }
 
     /// The guest hurt the copy of `id`: the real one takes it.

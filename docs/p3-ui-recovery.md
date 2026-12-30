@@ -1,12 +1,12 @@
 # P3 UI and link recovery
 
-The standalone menu and link recovery are included in 0.2.0.
+From RC2 the footer shows the package version and protocol together. The styled ViceHook overlay uses its existing art. Text panels on other loaders may look different. [Installation and key bindings](install.md)
 
 ## Entry points
 
-Open F1 on ViceHook or F7 on Larp. Custom key bindings still apply.
+Open with F1 on VODKA, F6 on WingVIn or F7 on Larp. Custom key bindings still apply.
 
-- Connect contains the mode, session code, host, last address, manual join, NAT punch and disconnect actions. A waiting host can see the LAN address.
+- Connect offers hosting, joining by address, session codes and recent hosts. Advanced contains NAT punch. A waiting host can see the LAN address.
 - Customization contains the display name, Auto / Jason / Lucia setting and partner HUD switch. Names take effect on the next join. Character selection sets the co-op role and does not replace the local story protagonist.
 - Session rules shows host rules to guests. Time and weather follow the local preference. Ordinary earnings and P2 fence payments use different rules.
 - Partner actions contains travel and the regular co-op features.
@@ -15,13 +15,13 @@ Open F1 on ViceHook or F7 on Larp. Custom key bindings still apply.
 
 ## What to look for
 
-On ViceHook, the projected partner name, distance and health bar are limited to 120 m and disappear when the player sample is over one second old, off screen, outside the screen margins, out of sight or in a scene. Map and waypoint tracking remain independent of this distance limit. The health bar uses the reported health fraction. The estimated head position uses a fixed vertical offset, so vehicles and unusual animations need checking. Larp retains its panel fallback. Contextual hints and loot use the lower center on ViceHook.
+On ViceHook, the projected partner name, ping, distance and health bar are limited to 120 m and disappear when the player sample is over one second old, off screen, outside the screen margins, out of sight or in a scene. Map and waypoint tracking remain independent of this distance limit. The health bar uses the reported health fraction. The estimated head position uses a fixed vertical offset, so vehicles and unusual animations need checking. Larp retains its panel fallback. Contextual hints and loot use the lower center on ViceHook.
 
 The monitor samples at most four times per second. It warns after two seconds of stale player state or three seconds of packet silence. Missing first state and missing replica use eight seconds of observation. A replica gap over 12 m on foot or 45 m in a vehicle must persist for two seconds. These initial thresholds can produce false positives. The monitor does not compare police, inventory or every world entity. Recovery counts indicate live player snapshots resumed after a tracked disconnection. They do not certify a full world match.
 
 After six seconds without packets a guest refreshes the handshake every five seconds until the host responds or the normal timeout applies. ViceHook keeps its 120-second loading allowance and existing bounded reconnect window. A normal leave, refusal or closed session is not an automatic rejoin. Recovery uses fresh snapshots. Queued actions, old wallet and pursuit readings, pending loot batches, object histories and partial transfers are not restored after peer loss. A held replica is eligible for reuse only for a matching display name. This is a convenience check, not identity verification.
 
-## Reading the link in 0.3.0
+## Reading the link in v0.4.0
 
 Open Connect for the live link label. Diagnostics → Network shows more detail. The label is local to each PC. Compare both sides when only one player sees a problem.
 
@@ -40,7 +40,7 @@ Open Connect for the live link label. Diagnostics → Network shows more detail.
 
 ## One integrated test pass
 
-1. Check each page with keyboard and controller. Verify long names and addresses, guest read-only rules, LAN hosting, direct join, custom roles and back navigation. Check 16:9 and ultrawide layouts if available.
+1. Check each page with keyboard and controller. Verify that version and protocol appear together once in regular menus and while entering an address. Verify long names and addresses, guest read-only rules, LAN hosting, direct join, custom roles and back navigation. Check 16:9 and ultrawide layouts if available.
 2. Compare the tag near, behind cover, at 120 m and beyond. Check map tracking, driving, low health, downed, dead, revive, loot and wanted prompts. Check that game subtitles and notifications remain readable.
 3. Interrupt the link briefly. Compare packet age and state age, tag disappearance and live recovery. Repeat during a load. Check for duplicate shots, irreversible freezes, phantom pickups or unexpected money.
 4. Test a longer outage through the runner timeout. Check replacement of a different partner, fresh session rules, vehicle release and clean world resynchronization. Verify an intentional disconnect stays disconnected.

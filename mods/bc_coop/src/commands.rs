@@ -15,6 +15,7 @@ use crate::{Coop, coop, end_session, link, selftest, start_session, version, wor
 /// Something asked for from the menu or the console.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    InspectLook,
     Assisted { host: bool },
     Discover,
     Host { port: Option<u16>, code: Option<String> },
@@ -181,6 +182,15 @@ pub(crate) fn status_line(c: &Coop) -> String {
 pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
     let mut guard = coop();
     let c = guard.as_mut().ok_or("not loaded")?;
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && matches!(&action, Action::Feature(words) if words.first().is_some_and(|word| word.eq_ignore_ascii_case("save"))) {
+        return Err("Save transfer is unavailable on WingVIn".into());
+    }
+    #[cfg(wingvin)]
+    if crate::runtime::wingvin() && matches!(&action, Action::Host { .. } | Action::Join { .. } | Action::HostPunch { .. }
+        | Action::JoinPunch { .. } | Action::Assisted { .. }) {
+        crate::wingvin::preflight(m)?;
+    }
     match action {
         Action::Status => Ok(status_line(c)),
         Action::Assisted { .. } | Action::Discover => {
@@ -458,6 +468,10 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             dlog!(Info, "log", "started on request; {}", status_line(c));
             Ok(format!("new log: {}", path.map_or_else(|| "(no file)".into(), |p| p.display().to_string())))
         }
+        Action::InspectLook => {
+            if c.session.is_some() {return Err("Leave the session before checking customization".into());}
+            c.inspection.sample(m,c.profile)
+        }
         Action::Mark(note) => Ok(mark(m, c, &note)),
         Action::Set(set) => {
             let text = c.settings.apply(set);
@@ -480,7 +494,7 @@ pub(crate) fn run(m: &Mod, action: Action) -> Result<String, String> {
             }
             result
         }
-        Action::SafeReport => crate::report::safe_report(c),
+        Action::SafeReport => crate::report::safe_report(m, c),
         Action::Dump => {
             let d = dump(m, c);
             dlog!(Info, "dump", "asked for:\n{d}");

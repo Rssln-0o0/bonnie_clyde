@@ -1,5 +1,7 @@
 # World sync: what the host sends, and what each game keeps
 
+> **Earlier development reference.** This page records the build or experiment named below. For current [installation and migration](install.md), [first session](guide.md) or [candidate validation](p8-validation.md), follow the linked guides.
+
 The rule: **the host's game owns everything dynamic that both players can see or change.** The guest
 draws the host's copy and reports what it does to it, and the host decides. Each player owns only
 their own ped (and the car they drive). Everything static, cosmetic or private stays local.

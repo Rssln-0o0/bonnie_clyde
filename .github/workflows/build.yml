@@ -47,9 +47,13 @@ jobs:
           Copy-Item target/release/bc_coop.dll dist/bc_coop.asi
           Copy-Item target/release/bc_coop_bot.exe,target/release/bc_pair.exe dist/
           Copy-Item README.md,RELEASE.md,UPSTREAM.md,LICENSE,ATTRIBUTION.md,.github/INSTALL.txt dist/
-          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,ROADMAP.md dist/
+          Copy-Item vendor/larp-mod-api/NATIVES-LICENSE,mods/bc_coop/assets/FONT-LICENSE,ROADMAP.md,TESTING.md dist/
+          New-Item -ItemType Directory -Force -Path dist/assets/artwork,dist/tools/vicehook-smoke | Out-Null
+          Copy-Item assets/artwork/final.png dist/assets/artwork/
+          Copy-Item tools/vicehook-smoke/README.md dist/tools/vicehook-smoke/
+          Copy-Item tools/compare_reports.py,tools/test_compare_reports.py dist/tools/
           New-Item -ItemType Directory -Path dist/docs | Out-Null
-          Copy-Item docs/appearance-vehicles.md,docs/guide.md,docs/legacy-guide.md,docs/p*.md dist/docs/
+          Copy-Item docs/*.md,docs/p8-matrix.csv dist/docs/
           "name=$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:

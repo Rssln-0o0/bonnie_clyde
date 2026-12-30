@@ -66,6 +66,7 @@ pub(crate) struct Budget {
     start: Option<Instant>,
     pressure: u8,
     loaded: bool,
+    congested: bool,
     far: bool,
     fast: bool,
     fight: Option<Instant>,
@@ -73,6 +74,10 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    pub(crate) fn network_pressure(&mut self, on: bool) {
+        self.congested = on;
+    }
+
     pub(crate) fn observe(&mut self, ms: f32) {
         // Measure our own work. A capped 30 FPS game is not itself overload.
         self.pressure = if ms >= 4.0 {
@@ -103,6 +108,16 @@ impl Budget {
         }
     }
 
+    // Pace background broadcasts separately from discovery and cleanup.
+    pub(crate) fn broadcast(&self, job: Job, normal: Duration) -> Duration {
+        if !self.congested || self.fight.is_some() { return normal; }
+        match job {
+            Job::Crowd if !self.fast => normal + normal / 4,
+            Job::Doors => normal + normal / 2,
+            _ => normal,
+        }
+    }
+
     pub(crate) fn interval(&self, job: Job, normal: Duration) -> Duration {
         let factor = match job {
             Job::Crowd if self.far => 4,
@@ -111,7 +126,10 @@ impl Budget {
             _ if self.loaded || self.fast || self.far || self.fight.is_some() => 2,
             _ => 1,
         };
-        normal * factor
+        // Slow optional scans only. Tracked changes, reservations, player
+        // updates, event delivery and combat retain their own deadlines.
+        let floor = if self.congested && !(job == Job::Crowd && self.fight.is_some()) { 2 } else { 1 };
+        normal * u32::max(factor, floor)
     }
 
     pub(crate) fn claim(&self, job: Job) -> bool {
@@ -141,6 +159,11 @@ impl Budget {
         );
         for job in JOBS {
             let c = &self.costs[job as usize];
+            if c.calls == 0 {
+                let _ = write!(line, " {job:?}[starts={} deferred={} avg_ms=unknown peak_ms=unknown]",
+                    c.starts.get(), c.delays.get());
+                continue;
+            }
             let _ = write!(
                 line,
                 " {job:?}[starts={} deferred={} avg_ms={:.3} peak_ms={:.3}]",
@@ -157,6 +180,20 @@ impl Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_pressure_preserves_combat_cadence() {
+        let mut b=Budget::default();
+        b.network_pressure(true);
+        b.begin(Instant::now(),true,false,false);
+        let tick=Duration::from_millis(100);
+        assert_eq!(b.broadcast(Job::Crowd,tick),Duration::from_millis(125));
+        b.begin(Instant::now(),true,false,true);
+        assert_eq!(b.broadcast(Job::Crowd,tick),tick);
+        let base=Duration::from_millis(50);
+        assert_eq!(b.interval(Job::Crowd,base),base);
+        assert_eq!(b.interval(Job::Doors,base),base*2);
+    }
 
     #[test]
     fn sustained_overrun_still_serves_all_waiters() {

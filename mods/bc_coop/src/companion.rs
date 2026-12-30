@@ -794,9 +794,7 @@ impl Companion {
             self.let_go(m, "take-over turned off");
             return;
         }
-        // Where they are now, not when the state left.
-        let age = f.partner.state_age.unwrap_or_default().as_secs_f32();
-        let s = partner::predicted(them, (age + partner::SAMPLE_DELAY_S).min(partner::PREDICT_MAX_S));
+        let s = f.visual.unwrap_or(them).clone();
         let Some(at) = world::coords(m, found.ped) else { return };
         let gap = world::flat_distance(at, Vector3::new(s.pos[0], s.pos[1], s.pos[2]));
         let taken = self.taken.is_some();

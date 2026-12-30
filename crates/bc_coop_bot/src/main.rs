@@ -1101,6 +1101,7 @@ impl Bot {
         }
         for e in s.events() {
             match e {
+                Event::Combat { .. } => continue, // Session::events normalizes these.
                 Event::Joined { name, role } => self.log.say(
                     "net",
                     &format!(
@@ -1261,7 +1262,8 @@ impl Bot {
                 CauseCmd::Boom(kind) => {
                     let at = away_from(self.pos, player, CAUSE_BOOM_AWAY);
                     let b = Boom { pos: at, kind: kind.unwrap_or(-1), scale: 1.0 };
-                    (format!("an explosion (type {})", b.kind), at, connected && s.send_boom_ask(&b))
+                    let contact = coop_net::combat::Contact::Blast { boom: b.clone(), request: true };
+                    (format!("an explosion (type {})", b.kind), at, connected && combat_report(s, contact))
                 }
                 CauseCmd::Fire => {
                     self.cause_id = self.cause_id.wrapping_add(1).max(1);
@@ -1429,7 +1431,8 @@ impl Bot {
                     return;
                 };
                 let b = crowd::boom(at, 15.0, kind.unwrap_or(-1));
-                let sent = self.session.as_ref().is_some_and(|s| s.send_boom(&b));
+                let contact = coop_net::combat::Contact::Blast { boom: b.clone(), request: false };
+                let sent = self.session.as_ref().is_some_and(|s| combat_report(s, contact));
                 self.log.say("crowd", &format!("an explosion (type {}) 15 m north of you{}", b.kind, if sent { ": you should see and hear it, unhurt" } else { " [not sent]" }));
             }
         }
@@ -1882,7 +1885,10 @@ impl Bot {
                 self.log.say("bot", &format!("health {h} of {MAX_HEALTH}"));
             }
             Cmd::Hurt(n) => {
-                let sent = self.session.as_ref().is_some_and(|s| s.send_hit(n, PISTOL));
+                let contact = coop_net::combat::Contact::Player {
+                    amount: n, weapon: PISTOL, trace: coop_net::combat::Trace::Native,
+                };
+                let sent = self.session.as_ref().is_some_and(|s| combat_report(s, contact));
                 self.log.say("team", &format!("hit you for {n}{}", if sent { " (counts only with friendly fire on)" } else { " [not connected]" }));
             }
             Cmd::Revive => {
@@ -2574,6 +2580,11 @@ fn parse_args(args: &[String]) -> Result<Settings, String> {
     }
     set.name = clean_name(&set.name);
     Ok(set)
+}
+
+fn combat_report(s: &Session, contact: coop_net::combat::Contact) -> bool {
+    let Some(snapshot) = s.view().partner.and_then(|p| p.state_seq) else { return false };
+    s.send_combat(coop_net::combat::Combat { snapshot, wall: coop_net::wall_ms(), contact })
 }
 
 fn main() {

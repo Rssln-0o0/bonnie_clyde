@@ -282,10 +282,9 @@ impl Menu {
             }
         }
         p.rule();
+        p.text(" Enter ok  Bksp back  </> change", Tone::Dim);
         if let Some(version) = self.footer {
-            p.text(format!(" Enter ok  Bksp back  </> change  {version}"), Tone::Dim);
-        } else {
-            p.text(" Enter ok  Bksp back  </> change", Tone::Dim);
+            p.text(version, Tone::Dim);
         }
         p
     }

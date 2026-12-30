@@ -1,19 +1,27 @@
-# Bonnie & Clyde · 0.3.0 roadmap
+# Bonnie & Clyde roadmap
 
-## 1. Make connections more reliable
+The [release list](https://github.com/Rssln-0o0/bonnie_clyde/releases) shows what is publicly available. A candidate is a build prepared for testing.
 
-- Reproduce failed joins over LAN, Radmin VPN and direct internet connections. Record handshake retries, packet loss and reconnect times separately for host and guest.
-- Verify the v0.2.5 port and retry changes on different networks. Investigate failed joins and host crashes separately.
-- Keep ordinary hosting and joining independent of any project-operated service.
-- Check that losing connectivity briefly restores the session and that intentionally leaving ends it cleanly.
+## v0.3.0 baseline
 
-## 2. Keep sync changes focused
+Two-player free roam, weapon and vehicle synchronization, nearby shared activities, recovery tools and interface preferences. Uses protocol 10.
 
-Prioritize problems caused by delayed or missing packets. Discard stale updates, refresh partner and vehicle state after reconnects and prevent duplicate replicas during recovery. Defer broader work on combat, police, robberies and animation until the connection layer is reliable.
+## v0.4.0 candidate
 
-## 3. Simplify the menus
+| Area | Included in development builds | Evidence still needed |
+|---|---|---|
+| Network | Protocol 11, adaptive buffering, movement prediction and recovery | Long-distance sessions, role reversal and loading transitions |
+| Combat | Historical hit checks and duplicate suppression | Combat, wanted levels and damage on both PCs |
+| Loaders | ViceHook ASI, standalone VODKA, WingVIn and Larp adapters | Live installation, unload and mixed-loader checks |
+| Customization | Negotiated outfit, vehicle part and plate support | Visual parity on each supported build |
+| Diagnostics | Local reports, paired comparison and version plus protocol footer | Reports from real sessions and display checks |
 
-Keep hosting and joining by address easy to find. Show the installed version and help players resolve address and session code mismatches. Keep private information out of shared reports.
-## When to move on
+## Before stable release
 
-Repeat host and guest sessions on LAN, VPN and direct internet routes. Compare join success and recovery times with 0.2.5. Check dropped packets, brief outages, port conflicts and deliberate disconnects. Document any network setups that still require a VPN before shifting the main focus back to gameplay sync.
+- Complete the [community validation plan](docs/p8-validation.md) for the configurations advertised.
+- Compare frame times, memory and cleanup with the previous version. Investigate one-way visibility, crashes, duplicate damage or payments and save issues.
+- Repeat failed checks after corrections. Publish only the combinations backed by evidence.
+
+## Future work
+
+Further cosmetic coverage, NPC synchronization and paired animations remain candidates. Support for an official PC port depends on its runtime and available modding interfaces. No release date or compatibility guarantee is implied.

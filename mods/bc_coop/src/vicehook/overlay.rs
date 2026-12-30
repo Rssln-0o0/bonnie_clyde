@@ -357,6 +357,12 @@ impl Layout {
         let root = title == "Bonnie & Clyde"
             && rows.get(1).is_some_and(|r| value(r, 0) == "Session")
             && rows.get(2).is_some_and(|r| value(r, 0) == "Profile");
+        // Only replace our own trailing build row, never a user-supplied value.
+        let rows = match rows.split_last() {
+            Some((last, rest)) if rest.last().is_some_and(|r| value(r, 0).starts_with("Enter ok"))
+                && value(last, 0) == crate::menu_build_label() => rest,
+            _ => rows,
+        };
         let typed = rows
             .last()
             .is_some_and(|r| value(r, 0).contains("Esc cancel"));
@@ -449,7 +455,7 @@ impl Layout {
             b.text(action, x + w + 8., y + 34., 71., 16., DIM, 0, 0);
             x += w + 91.;
         }
-        b.text(concat!("v", env!("CARGO_PKG_VERSION")), W - 22., y + 60., 160., 14., DIM, 2, 3);
+        b.text(crate::menu_build_label(), W - 22., y + 60., W - 44., 14., DIM, 2, 3);
         apply_theme(&mut layout.ops, prefs.theme);
         layout
     }
@@ -755,10 +761,16 @@ mod tests {
 
     #[test]
     fn footer_includes_the_local_package_version() {
-        let rows = [row("Connect", 1), row("Host a session", 2)];
-        let layout = Layout::build(&rows, [1280, 720], false, -1, None, Interface::DEFAULT);
-        assert!(layout.ops.iter().any(|op| matches!(op, Draw::Text(t, ..)
-            if t.to_bytes() == concat!("v", env!("CARGO_PKG_VERSION")).as_bytes())));
+        for (prompt, expected) in [(" Enter ok  Bksp back  </> change", "Select"),
+                                   (" Enter ok  Esc cancel  Bksp delete", "Confirm")] {
+            let rows = [row("Connect", 1), row("Host a session", 2), row("", 3),
+                        row(prompt, 0), row(crate::menu_build_label(), 0)];
+            let layout = Layout::build(&rows, [1280, 720], false, -1, None, Interface::DEFAULT);
+            let count = |label: &str| layout.ops.iter().filter(|op| matches!(op, Draw::Text(t, ..)
+                if t.to_bytes() == label.as_bytes())).count();
+            assert_eq!(count(crate::menu_build_label()), 1);
+            assert_eq!(count(expected), 1);
+        }
     }
 
     #[test]

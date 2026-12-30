@@ -1053,7 +1053,7 @@ impl Follow {
 
     /// Registers the script-start filter once strict mode is asked for.
     fn register(&mut self, m: &Mod) {
-        if !std::mem::take(&mut self.want_filter) || crate::vicehook::active() {
+        if !std::mem::take(&mut self.want_filter) || !crate::runtime::script_filter() {
             return;
         }
         if !REGISTERED.swap(true, Ordering::SeqCst) {
@@ -1068,8 +1068,8 @@ impl Follow {
 
     fn status(&self) -> String {
         let s = strict();
-        let mode = if crate::vicehook::active() {
-            "unavailable under ViceHook".to_owned()
+        let mode = if !crate::runtime::script_filter() {
+            "unavailable on this loader".to_owned()
         } else {
             format!(
                 "{} ({} allowed by hand, {} refused)",
@@ -1180,8 +1180,8 @@ impl Feature for Follow {
             }
             ["strict", on @ ("on" | "off")] => {
                 let on = *on == "on";
-                if on && crate::vicehook::active() {
-                    Err("strict mode is unavailable under ViceHook (VODKA): the game cannot refuse a script start there; the host's new scripts are still watched and told. See follow_strict_vodka in settings.txt (Settings > Experimental probes)".into())
+                if on && !crate::runtime::script_filter() {
+                    Err("strict mode is unavailable on this loader: the game cannot refuse a script start there; the host's new scripts are still watched and told. See follow_strict_vodka in settings.txt (Settings > Experimental probes)".into())
                 } else {
                     strict().on = on;
                     self.want_filter |= on;

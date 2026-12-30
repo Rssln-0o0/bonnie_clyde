@@ -27,6 +27,8 @@ use crate::debug::dlog;
 /// What a feature sees each frame while connected.
 pub struct Frame<'a> {
     pub(crate) budget: &'a crate::budget::Budget,
+    pub(crate) visual: Option<&'a PlayerState>,
+    pub(crate) latch: &'a crate::sync::Latch,
     /// This player's ped, once in the world.
     pub me: Option<Guid>,
     /// This player's latest sample (up to 50 ms old).
@@ -46,7 +48,7 @@ pub struct Frame<'a> {
     pub copy_instance: Option<u32>,
     pub parked_car: Option<Guid>,
     pub sampled_car: Option<Guid>,
-    pub styles: bool,
+    pub styles: crate::customization::Channels,
     pub retaining_styles: bool,
     pub cars: bool,
     /// The story's own ped of the partner's character while the partner steers
@@ -187,7 +189,10 @@ pub struct Features {
 
 impl Features {
     pub fn offer(&self) -> u16 {
-        self.offer_with_style(crate::vicehook::style_available())
+        let mask = self.offer_with_style(crate::wardrobe::available() || crate::car_style::available());
+        #[cfg(wingvin)]
+        let mask = if crate::runtime::wingvin() { crate::wingvin::supported(mask) } else { mask };
+        mask
     }
 
     pub(crate) fn offer_with_style(&self, supported: bool) -> u16 {

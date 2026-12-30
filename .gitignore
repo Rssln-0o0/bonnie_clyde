@@ -60,3 +60,6 @@ desktop.ini
 
 # Agents' build folders
 /target-*/
+
+# Private development recordings
+/footage/

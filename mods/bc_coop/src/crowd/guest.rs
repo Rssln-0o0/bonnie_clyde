@@ -1295,6 +1295,40 @@ struct Out<'a> {
     firsts: &'a mut Firsts,
 }
 
+enum DamageSource {
+    Player(Guid),
+    Vehicle(Guid),
+}
+
+fn damage_source(m: &Mod, g: Guid, ctx: &Ctx) -> Option<DamageSource> {
+    let me = ctx.me?;
+    if world::damaged_by(m, g, me) {
+        Some(DamageSource::Player(me))
+    } else if ctx.my_car.is_some_and(|car| world::damaged_by(m, g, car)) {
+        Some(DamageSource::Vehicle(me))
+    } else {
+        None
+    }
+}
+
+fn send_impact(m: &Mod, f: &Frame, c: &Mirror, source: DamageSource, amount: i32) -> bool {
+    use coop_net::combat::{Combat, Contact, Trace};
+    // A collision must never inherit the timing or aim of a recent drive-by.
+    let (weapon, wall, trace) = match source {
+        DamageSource::Player(me) => {
+            let weapon = world::weapon(m, me);
+            let (wall, _, trace) = f.latch.contact(f.me_state, weapon, c.round, false);
+            (weapon, wall, trace)
+        }
+        DamageSource::Vehicle(me) => (world::weapon(m, me), coop_net::wall_ms(), Trace::Native),
+    };
+    f.session.send_combat(Combat {
+        wall,
+        snapshot: c.round,
+        contact: Contact::Entity { ent: c.ent.id, model: c.ent.model, amount, weapon, trace },
+    })
+}
+
 /// Health, seat, aim, task and place for a ped copy.
 #[allow(clippy::too_many_arguments)]
 fn update_ped(
@@ -1320,20 +1354,14 @@ fn update_ped(
     let dead = world::is_dead(m, g);
     // Hurt by this player (or the car they drive): told to the host, and
     // the health put back to the host's, whose word it is.
-    if let Some(me) = ctx.me
-        && (world::damaged_by(m, g, me)
-            || ctx.my_car.is_some_and(|car| world::damaged_by(m, g, car)))
-    {
+    if let Some(source) = damage_source(m, g, ctx) {
         let here = world::health(m, g).unwrap_or(c.ent.health);
         let amount = impact_amount(c.ent.health, here, dead);
         let asked = amount.is_some() && world::coords(m, g).is_some_and(|p| crate::asked::near(arr(p)));
         match report(amount, asked) {
             Report::Nothing => {}
             Report::Send(amount) => {
-                let weapon = world::weapon(m, me);
-                if f.session.send_impact(id, amount, weapon) {
-                    counts.impacts_sent += 1;
-                }
+                counts.impacts_sent += u64::from(send_impact(m, f, c, source, amount));
                 c.hit_at = Some(now);
                 dlog!(
                     Debug,
@@ -1667,18 +1695,13 @@ fn update_vehicle(
     let now = ctx.now;
     let host_body = (c.ent.health as f32 / 1000.0).clamp(0.0, 1.0);
     if let Some(here) = world::body(m, g) {
-        if let Some(me) = ctx.me
-            && (world::damaged_by(m, g, me)
-                || ctx.my_car.is_some_and(|car| world::damaged_by(m, g, car)))
-        {
+        if let Some(source) = damage_source(m, g, ctx) {
             let amount = body_amount(host_body, here);
             let asked = amount.is_some() && world::coords(m, g).is_some_and(|p| crate::asked::near(arr(p)));
             match report(amount, asked) {
                 Report::Nothing => {}
                 Report::Send(amount) => {
-                    if f.session.send_impact(id, amount, world::weapon(m, me)) {
-                        counts.impacts_sent += 1;
-                    }
+                    counts.impacts_sent += u64::from(send_impact(m, f, c, source, amount));
                     c.hit_at = Some(now);
                     dlog!(
                         Debug,

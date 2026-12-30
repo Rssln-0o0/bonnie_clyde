@@ -118,6 +118,7 @@ pub enum Status {
 /// Something that happened, reported once.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Combat { data: crate::combat::Combat, received: Instant },
     Joined { name: String, role: Option<Role> },
     Left { name: String, reason: String },
     /// The other player now plays someone else.
@@ -265,6 +266,20 @@ pub struct NetStats {
     /// Percentage of missing sequence numbers in the last 32 accepted state intervals.
     pub recent_gap_pct: Option<f32>,
     pub state_stalls: u64,
+    pub threaded: bool,
+    /// Presentation samples only. Does not count UDP loss.
+    pub motion_evictions: u64,
+    pub oldest_motion_age: Option<Duration>,
+    pub last_send_interval: Option<Duration>,
+    pub frame_stalls: u64,
+    pub longest_frame_gap: Option<Duration>,
+    pub expired_effects: u64,
+    pub rejected_combat: u64,
+    pub repeated_combat: u64,
+    pub poll_limits: u64,
+    pub queue_peak: usize,
+    pub queue_drops: u64,
+    pub merged_requests: u64,
     pub last_state_gap: Option<Duration>,
     pub last_rejoin: Option<Duration>,
     pub refreshes: u64,
@@ -291,6 +306,9 @@ pub struct NetStats {
     pub foreign: u64,
     /// Hellos the host turned away.
     pub refused: u64,
+    /// Guest-side outcomes, independent of host refusal and established link counters.
+    pub join_refusals: u64,
+    pub join_timeouts: u64,
     /// The partner's states taken.
     pub states: u64,
     /// States that arrived after a newer one (dropped).
@@ -377,11 +395,19 @@ impl GapWindow {
     }
 }
 
+const MOTION_LIMIT: usize = 12;
+type Motion = (u32, Instant, PlayerState);
 struct Shared {
+    motion: VecDeque<Motion>,
+    last_state_send: Option<Instant>,
     local_info: Option<crate::Compatibility>,
     peer_info: Option<crate::Compatibility>,
     gaps: GapWindow,
     stream_resumed: bool,
+    last_frame: Option<Instant>,
+    resume_after: Option<u32>,
+    drain_pending: bool,
+    limited: bool,
     retry_since: Option<Instant>,
     me: Me,
     status: Status,
@@ -399,6 +425,7 @@ struct Shared {
     /// The partner's recent one-off events (kind, id): each is sent three
     /// times.
     once_seen: VecDeque<(u8, u32)>,
+    combat_seen: Option<(u32, u128)>,
     /// On a guest: the host's entity rounds not yet taken, oldest first.
     ents: VecDeque<(u32, Vec<Ent>)>,
     /// On a guest: the host's prop rounds not yet taken, oldest first.
@@ -502,6 +529,12 @@ impl Shared {
             peer_info: None,
             gaps: GapWindow::default(),
             stream_resumed: false,
+            last_frame: None,
+            motion: VecDeque::new(),
+            last_state_send: None,
+            resume_after: None,
+            drain_pending: false,
+            limited: false,
             retry_since: None,
             me,
             status: Status::Waiting,
@@ -514,6 +547,7 @@ impl Shared {
             offsets: VecDeque::new(),
             marks_seen: VecDeque::new(),
             once_seen: VecDeque::new(),
+            combat_seen: None,
 
             ents: VecDeque::new(),
             props: VecDeque::new(),
@@ -532,6 +566,45 @@ impl Shared {
         if timeout { self.stats.timeouts += 1; } else { self.stats.peer_restarts += 1; }
         self.retry_since = Some(Instant::now());
         self.stats.recovering = true;
+    }
+
+    // Only the consumer can observe a game stall while a socket worker is healthy.
+    // Preserve durable events; transient combat cannot be applied after a load.
+    fn frame_boundary(&mut self, now: Instant) {
+        let gap = self.last_frame.replace(now).map(|at| now.saturating_duration_since(at));
+        if let Some(gap) = gap {
+            self.stats.longest_frame_gap = Some(self.stats.longest_frame_gap.unwrap_or_default().max(gap));
+            if gap >= STALL && self.partner.is_some() {
+                self.stats.frame_stalls += 1;
+                self.motion.clear();
+                self.stats.oldest_motion_age = None;
+                self.ents.clear();
+                self.hazards.clear();
+                self.drain_pending = !self.stats.threaded && self.limited;
+                self.stream_resumed = true;
+                self.resume_after = self.partner.as_ref().and_then(|p| p.state.as_ref().map(|x| x.0));
+                self.pings.clear();
+                self.offsets.clear();
+                self.stats.last_pong = None;
+                self.stats.rtt_avg_ms = None;
+                self.stats.rtt_last_ms = None;
+                self.stats.jitter_ms = None;
+                self.stats.clock_offset_ms = None;
+                self.stats.clock_offset_rtt_ms = None;
+            }
+        }
+        // After a paused polling loop, several frames may drain the same old burst.
+        // Require a later sequence *after* the first fully drained frame.
+        if self.drain_pending {
+            self.resume_after = self.partner.as_ref().and_then(|p| p.state.as_ref().map(|x| x.0));
+            self.drain_pending = self.limited;
+        }
+        if self.stream_resumed || self.resume_after.is_some() || gap.is_some_and(|d| d>=Duration::from_millis(750)) {
+            let before = self.events.len();
+            self.events.retain(|e| !matches!(e, Event::Combat { .. } | Event::Hit { .. } | Event::NpcHit { .. }
+                | Event::Impact { .. } | Event::Boom(_) | Event::BoomAsked(_) | Event::HazardAsked(_)));
+            self.stats.expired_effects += (before - self.events.len()) as u64;
+        }
     }
 
     fn event(&mut self, e: Event) {
@@ -558,11 +631,20 @@ impl Shared {
             self.log = None;
             self.log_done = None;
             self.once_seen.clear();
+            self.combat_seen = None;
+            // Retire the old combat namespace even when the host stays open.
+            self.stats.session_id = None;
             self.marks_seen.clear();
             self.pings.clear();
             self.offsets.clear();
             self.gaps = GapWindow::default();
             self.stream_resumed = false;
+            self.resume_after = None;
+            self.motion.clear();
+            self.last_state_send = None;
+            self.stats.last_send_interval = None;
+            self.stats.oldest_motion_age = None;
+            self.drain_pending = false;
             self.stats.recent_gap_pct = None;
             self.stats.last_pong = None;
             self.peer_info = None;
@@ -572,10 +654,38 @@ impl Shared {
             self.stats.clock_offset_ms = None;
             self.stats.clock_offset_rtt_ms = None;
         }
+        // Combine equivalent requests without reordering discrete transactions.
+        if let Event::Snapshots { styles, world } = &e
+            && let Some(Event::Snapshots { styles: a, world: b }) =
+                self.events.iter_mut().find(|v| matches!(v, Event::Snapshots { .. })) {
+            *a |= *styles;
+            *b |= *world;
+            self.stats.merged_requests += 1;
+            return;
+        }
+        if matches!(e, Event::Refresh) && self.events.iter().any(|v| matches!(v, Event::Refresh)) {
+            self.stats.merged_requests += 1;
+            return;
+        }
         if self.events.len() >= MAX_EVENTS {
-            self.events.pop_front();
+            fn priority(e: &Event) -> u8 {
+                match e {
+                    Event::Joined { .. } | Event::Left { .. } | Event::Failed(_) => 3,
+                    Event::Revived | Event::Payout { .. } | Event::Gift(_) | Event::Collected { .. }
+                    | Event::Combat { .. } | Event::Site(_) | Event::Hit { .. } | Event::NpcHit { .. } | Event::Impact { .. } => 2,
+                    Event::Mark { .. } | Event::Signal(_) | Event::Test(_) | Event::Refresh
+                    | Event::Snapshots { .. } | Event::LogReceived { .. } => 0,
+                    _ => 1,
+                }
+            }
+            self.stats.queue_drops += 1;
+            if let Some((i, item)) = self.events.iter().enumerate().min_by_key(|(_, item)| priority(item)) {
+                if priority(item) > priority(&e) { return; }
+                self.events.remove(i);
+            }
         }
         self.events.push_back(e);
+        self.stats.queue_peak = self.stats.queue_peak.max(self.events.len());
     }
 
     fn trace(&mut self, line: String) {
@@ -613,6 +723,7 @@ pub struct Session {
     // Action ids are deduplicated independently of the movement stream.
     seq: AtomicU32,
     action_id: AtomicU32,
+    combat_id: AtomicU32,
     /// The host's address, on a guest.
     target: Option<SocketAddr>,
 }
@@ -735,13 +846,17 @@ impl Session {
         let discovery = crate::stun::Discovery::new(servers)?;
         let me = Me { name: clean_name(&me.name), role: me.role, code: clean_code(&me.code), version: clean_version(&me.version) };
         match drive {
-            Drive::Thread => socket.set_read_timeout(Some(Duration::from_millis(50)))?,
+            Drive::Thread => {
+                socket.set_read_timeout(Some(Duration::from_millis(20)))?;
+                socket.set_write_timeout(Some(Duration::from_millis(10)))?;
+            }
             Drive::Polled => socket.set_nonblocking(true)?,
         }
         let local = socket.local_addr()?;
         let port = local.port();
         let hosting = target.is_none();
         let mut shared = Shared::new(me);
+        shared.stats.threaded = matches!(drive, Drive::Thread);
         shared.status = if hosting {
             Status::Waiting
         } else {
@@ -762,7 +877,7 @@ impl Session {
             Drive::Thread => (Some(std::thread::Builder::new().name("bc_coop-link".into()).spawn(move || link.run())?), None),
             Drive::Polled => (None, Some(Mutex::new(link))),
         };
-        Ok(Session { socket, shared, sent, stop, thread, polled, hosting, port, seq: AtomicU32::new(0), action_id: AtomicU32::new(0), target })
+        Ok(Session { socket, shared, sent, stop, thread, polled, hosting, port, seq: AtomicU32::new(0), action_id: AtomicU32::new(0), combat_id: AtomicU32::new(0), target })
     }
 
     /// With [`Drive::Polled`]: reads everything that arrived and keeps the
@@ -787,11 +902,15 @@ impl Session {
     /// went with.
     pub fn send_state(&self, state: &PlayerState) -> Option<u32> {
         let (to, role) = {
-            let s = lock(&self.shared);
-            match (&s.status, &s.partner) {
+            let mut s = lock(&self.shared);
+            let peer = match (&s.status, &s.partner) {
                 (Status::Connected, Some(p)) => (p.addr, s.me.role),
                 _ => return None,
-            }
+            };
+            let now = Instant::now();
+            s.stats.last_send_interval = s.last_state_send.replace(now)
+                .map(|last| now.saturating_duration_since(last));
+            peer
         };
         let seq = self.seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         send(&self.socket, &self.sent, to, &Msg::State { seq, role, state: state.clone() });
@@ -844,6 +963,13 @@ impl Session {
             send(&self.socket, &self.sent, to, msg);
         }
         true
+    }
+
+    pub fn send_combat(&self, data: crate::combat::Combat) -> bool {
+        if !data.valid_from(self.hosting) { return false; }
+        let Some(session) = lock(&self.shared).stats.session_id else { return false };
+        let id = self.combat_id.fetch_add(1, Ordering::Relaxed);
+        self.send_once(&Msg::Combat { id, session, data })
     }
 
     pub fn send_roster(&self, round: u32, mut ids: Vec<u16>) -> bool {
@@ -1289,10 +1415,24 @@ impl Session {
 
     /// Take one consistent frame even when the networking thread is active.
     pub fn view_and_events(&self) -> (View, Vec<Event>) {
+        let (view, events, _) = self.motion_frame();
+        (view, events)
+    }
+
+    /// Consume accepted samples and discrete events atomically. Only the latest
+    /// state in View is authoritative. The ring is presentation input only.
+    pub fn motion_frame(&self) -> (View, Vec<Event>, VecDeque<(u32, Instant, PlayerState)>) {
         let mut s = lock(&self.shared);
+        let now = Instant::now();
+        s.frame_boundary(now);
+        if s.drain_pending || s.resume_after.is_some() { s.motion.clear(); }
+        if let Some((_, at, _)) = s.motion.front() {
+            s.stats.oldest_motion_age = Some(now.saturating_duration_since(*at));
+        }
         let view = self.view_locked(&s);
         s.stream_resumed = false;
-        (view, s.events.drain(..).collect())
+        let motion = std::mem::take(&mut s.motion);
+        (view, s.events.drain(..).collect(), motion)
     }
 
     fn view_locked(&self, s: &Shared) -> View {
@@ -1309,7 +1449,9 @@ impl Session {
                 state_seq: p.state.as_ref().map(|(seq, _, _)| *seq),
                 stream_resumed: s.stream_resumed,
                 compatibility: s.peer_info.filter(|_| s.stats.last_pong.is_some_and(|t| t.elapsed() < PONG_FRESH)),
-                state_age: p.state.as_ref().map(|(_, _, at)| at.elapsed()),
+                state_age: p.state.as_ref().map(|(seq, _, at)| {
+                    if s.resume_after == Some(*seq) { at.elapsed().max(STALL) } else { at.elapsed() }
+                }),
                 world: p.world.map(|(world, _)| world),
                 world_age: p.world.map(|(_, at)| at.elapsed()),
                 heard_ago: p.last_heard.elapsed(),
@@ -1317,9 +1459,13 @@ impl Session {
         }
     }
 
-    /// What happened since the last call.
+    /// Simplified observations for bots and tooling. Game consumers must use
+    /// view_and_events to retain the timing and geometry needed for validation.
     pub fn events(&self) -> Vec<Event> {
-        lock(&self.shared).events.drain(..).collect()
+        lock(&self.shared).events.drain(..).map(|event| match event {
+            Event::Combat { data, .. } => data.event(),
+            other => other,
+        }).collect()
     }
 
     /// What the link did since the last call, a line each; oldest first.
@@ -1371,8 +1517,10 @@ impl Session {
             send(&self.socket, &self.sent, to, &Msg::Bye);
             send(&self.socket, &self.sent, to, &Msg::Bye);
         }
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
+            // Wake the blocking receive locally. The socket timeout is a fallback.
+            let _ = self.socket.send_to(&[], (std::net::Ipv4Addr::LOCALHOST, self.port));
             let _ = t.join();
         }
     }
@@ -1420,6 +1568,7 @@ fn kind(msg: &Msg) -> &'static str {
         Msg::Pong { .. } => "pong",
         Msg::Mark { .. } => "mark",
         Msg::NpcHit { .. } => "npc hit",
+        Msg::Combat { .. } => "combat",
         Msg::Hit { .. } => "hit",
         Msg::Revive { .. } => "revive",
         Msg::Payout { .. } => "payout",
@@ -1546,12 +1695,22 @@ impl Link {
     fn poll(&mut self) {
         let mut buf = [0u8; crate::assist::LIMIT + 1];
         // A bound, so a flood cannot hold the frame.
-        for _ in 0..512 {
+        let start = Instant::now();
+        let mut limited = true;
+        for i in 0..512 {
+            if i > 0 && i % 16 == 0 && start.elapsed() >= Duration::from_millis(2) {
+                break;
+            }
             match self.recv_one(&mut buf) {
                 Recv::Got => {}
-                Recv::Idle => break,
+                Recv::Idle => { limited = false; break; }
                 Recv::Over => return,
             }
+        }
+        {
+            let mut s = lock(&self.shared);
+            s.limited = limited;
+            if limited { s.stats.poll_limits += 1; }
         }
         self.keep_up();
     }
@@ -1559,6 +1718,7 @@ impl Link {
     fn recv_one(&mut self, buf: &mut [u8]) -> Recv {
         match self.socket.recv_from(buf) {
             Ok((len, from)) => {
+                if self.stop.load(Ordering::Acquire) { return Recv::Over; }
                 let packet = &buf[..len];
                 if self.discovery.receive(from, packet) { return Recv::Got; }
                 let (from, data) = if let Some(route) = &self.sent.route {
@@ -1707,6 +1867,7 @@ impl Link {
                     } else {
                         no_answer(host)
                     };
+                    s.stats.join_timeouts += 1;
                     s.trace(format!("giving up after {hellos} hellos in {:.1} s", limit.as_secs_f32()));
                     s.status = Status::Closed(why.clone());
                     s.event(Event::Failed(why));
@@ -1879,6 +2040,7 @@ impl Link {
                 // else: roles change only through the numbered states.
                 Some(p) => p.last_heard = now,
                 None => {
+                    s.stats.session_id.get_or_insert_with(random_u64);
                     s.partner = Some(Partner { addr: from, name: name.clone(), version, role, last_heard: now, state: None, world: None });
                     s.status = Status::Connected;
                     s.stats.retry_started = None;
@@ -1900,6 +2062,7 @@ impl Link {
             p.last_heard = Instant::now();
         }
         match msg {
+            Msg::Combat { id, session, data } => take_combat(&mut s, id, session, data, false),
             Msg::State { seq, role, state } => take_state(&mut s, seq, role, state),
             Msg::Ping { id, .. } => {
                 let compatibility = s.local_info;
@@ -1992,6 +2155,7 @@ impl Link {
             Msg::Reject { reason } => {
                 if s.status != Status::Connecting { return; }
                 s.partner = None;
+                s.stats.join_refusals += 1;
                 s.trace(format!("refused by the host: {reason}"));
                 let why = format!("the host refused: {reason}");
                 s.status = Status::Closed(why.clone());
@@ -2017,6 +2181,7 @@ impl Link {
                     p.last_heard = now;
                 }
                 match other {
+                    Msg::Combat { id, session, data } => take_combat(&mut s, id, session, data, true),
                     Msg::State { seq, role, state } => take_state(&mut s, seq, role, state),
                     Msg::World { world } => {
                         if world.is_sane() {
@@ -2114,6 +2279,7 @@ fn take_state(s: &mut Shared, seq: u32, role: Option<Role>, state: PlayerState) 
             // A pause/loading screen can stop sampling without losing packets.
             // Keep lifetime counters, restart the live estimate and notify gameplay once.
             s.stats.state_stalls += 1;
+            s.motion.clear();
             s.stats.last_state_gap = Some(elapsed);
             s.stream_resumed = true;
             s.gaps = GapWindow::default();
@@ -2122,6 +2288,12 @@ fn take_state(s: &mut Shared, seq: u32, role: Option<Role>, state: PlayerState) 
             s.stats.recent_gap_pct = s.gaps.record(gaps);
         }
     }
+    s.resume_after = None;
+    if s.motion.len() == MOTION_LIMIT {
+        s.motion.pop_front();
+        s.stats.motion_evictions += 1;
+    }
+    s.motion.push_back((seq, now, state.clone()));
     p.state = Some((seq, state, now));
     let role_changed = (p.role != role).then(|| p.name.clone());
     p.role = role;
@@ -2317,6 +2489,26 @@ fn valid_roster(ids: &[u16]) -> bool {
         && ids.windows(2).all(|p| p[0] < p[1])
 }
 
+fn take_combat(s: &mut Shared, id: u32, session: u64, data: crate::combat::Combat, from_host: bool) {
+    if s.stats.session_id != Some(session) || !data.valid_from(from_host) {
+        s.stats.rejected_combat += 1;
+        return;
+    }
+    // Per-connection sliding window, independent of chat, loot and state IDs.
+    let (latest, seen) = s.combat_seen.get_or_insert((id, 0));
+    if newer(id, *latest) {
+        *seen = seen.checked_shl(id.wrapping_sub(*latest)).unwrap_or(0);
+        *latest = id;
+    }
+    let bit = 1u128.checked_shl(latest.wrapping_sub(id)).unwrap_or(0);
+    if bit == 0 || *seen & bit != 0 {
+        s.stats.repeated_combat += 1;
+        return;
+    }
+    *seen |= bit;
+    s.event(Event::Combat { data, received: Instant::now() });
+}
+
 fn take_once(s: &mut Shared, msg: Msg) {
     let (kind, id, event) = match msg {
         Msg::Hit { id, amount, weapon } if (1..=crate::MAX_HIT).contains(&amount) => (0, id, Event::Hit { amount, weapon }),
@@ -2490,6 +2682,45 @@ mod tests {
     }
 
     #[test]
+    fn combat_session_direction_wrap_and_replay() {
+        let mut s = Shared::new(me());
+        s.stats.session_id = Some(8);
+        let data =
+            crate::combat::Combat { wall: 1, snapshot: 2, contact: crate::combat::Contact::Npc { attacker: 5, amount: 1 } };
+        take_combat(&mut s, 0, 7, data.clone(), true);
+        take_combat(&mut s, 0, 8, data.clone(), false);
+        for id in [u32::MAX, 1, 0, 1, u32::MAX, 200, 0] {
+            take_combat(&mut s, id, 8, data.clone(), true);
+        }
+        assert_eq!(s.stats.rejected_combat, 2);
+        assert_eq!(s.stats.repeated_combat, 3);
+        assert_eq!(s.events.len(), 4);
+    }
+
+    #[test]
+    fn queue_protects_payments_and_combines_snapshots() {
+        let mut s = Shared::new(me());
+        s.event(Event::Snapshots { styles:true, world:false });
+        s.event(Event::Snapshots { styles:false, world:true });
+        assert_eq!(s.events.pop_front(),Some(Event::Snapshots {styles:true,world:true}));
+        for _ in 0..MAX_EVENTS {s.event(Event::Payout {amount:10});}
+        s.event(Event::Refresh);
+        assert!(s.events.iter().all(|v|matches!(v,Event::Payout {..})));
+        assert_eq!(s.stats.queue_drops,1);
+    }
+
+    #[test]
+    fn resumed_stream_discards_transients_but_keeps_payments() {
+        let mut s = Shared::new(me());
+        s.stream_resumed = true;
+        s.event(Event::Hit { amount: 5, weapon: 1 });
+        s.event(Event::Payout { amount: 42 });
+        s.frame_boundary(Instant::now());
+        assert_eq!(s.events.pop_front(), Some(Event::Payout { amount: 42 }));
+        assert_eq!(s.stats.expired_effects, 1);
+    }
+
+    #[test]
     fn scoped_requests_are_deduplicated_and_invalid_bits_are_ignored() {
         let mut s = Shared::new(me());
         for scope in [4, 255, 3, 3] { take_once(&mut s, Msg::Refresh { id: 5, scope }); }
@@ -2506,6 +2737,52 @@ mod tests {
         assert!((pct - 100.0 / 6.0).abs() < 0.01);
         for _ in 0..22 { assert!(window.record(0).unwrap() > 0.0); }
         assert_eq!(window.record(0), Some(0.0));
+    }
+
+    #[test]
+    fn bounded_motion_batch_is_atomic_and_never_survives_a_stall() {
+        let addr = "127.0.0.1:30140".parse().unwrap();
+        let guest = Session::join_on(addr, me(), Timing::default(), Drive::Polled).unwrap();
+        let link = lock(guest.polled.as_ref().unwrap());
+        link.as_guest(Msg::Welcome { name:"Host".into(), role:None, session:1, version:"test".into() }, addr);
+        let state = |seq| Msg::State {seq, role:None, state:PlayerState::default()};
+        for seq in 1..=20 { link.as_guest(state(seq),addr); }
+        link.as_guest(state(19),addr);
+        let (view,_,batch)=guest.motion_frame();
+        assert_eq!(batch.len(),12);
+        assert_eq!(guest.stats().motion_evictions,8);
+        assert_eq!(batch.front().unwrap().0,9);
+        assert_eq!(view.partner.unwrap().state_seq,Some(batch.back().unwrap().0));
+        assert!(guest.motion_frame().2.is_empty());
+        link.as_guest(state(21),addr);
+        lock(&guest.shared).last_frame=Some(Instant::now()-Duration::from_secs(45));
+        assert!(guest.motion_frame().2.is_empty());
+        link.as_guest(state(22),addr);
+        assert_eq!(guest.motion_frame().2.front().unwrap().0,22);
+    }
+
+    #[test]
+    fn frame_gaps_require_a_post_drain_snapshot() {
+        for seconds in [5,45,120,180] {
+            let addr = "127.0.0.1:30140".parse().unwrap();
+            let guest = Session::join_on(addr, me(), Timing::default(), Drive::Polled).unwrap();
+            let link = lock(guest.polled.as_ref().unwrap());
+            link.as_guest(Msg::Welcome { name:"Host".into(), role:None, session:1, version:"test".into() }, addr);
+            let state = |seq| Msg::State {seq, role:None, state:PlayerState::default()};
+            link.as_guest(state(1), addr);
+            {
+                let mut s=lock(&guest.shared);
+                s.last_frame=Some(Instant::now()-Duration::from_secs(seconds));
+                s.limited=true;
+            }
+            assert!(guest.view_and_events().0.partner.unwrap().stalled());
+            link.as_guest(state(2),addr);
+            lock(&guest.shared).limited=false;
+            assert!(guest.view_and_events().0.partner.unwrap().stalled());
+            link.as_guest(state(3),addr);
+            assert!(!guest.view_and_events().0.partner.unwrap().stalled());
+            assert_eq!(guest.stats().frame_stalls,1);
+        }
     }
 
     #[test]

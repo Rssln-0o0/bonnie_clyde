@@ -1,5 +1,7 @@
 # What to try yourself (written 23 December 2026)
 
+> **Earlier development reference.** This page records the build or experiment named below. For current [installation and migration](install.md), [first session](guide.md) or [candidate validation](p8-validation.md), follow the linked guides.
+
 The host's world now reaches the guest in unattended runs, with the bot as the other player. These
 are the things a bot can't settle. Best first. The build from the last run is installed already.
 

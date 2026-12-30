@@ -13,8 +13,12 @@ pub struct Appearance {
     clothes: Channel,
     car: Channel,
     scan: Option<Instant>,
+    driver_instance: Option<(u64,u32)>,
+    negotiated: (bool,bool),
     wardrobe: Progress,
+    jobs: crate::wardrobe::Queue,
     garage: Progress,
+    vehicle: crate::car_style::Garage,
     installed: Vec<[u8; 12]>,
     added_parts: Vec<u32>,
     clothing_requests: usize,
@@ -26,7 +30,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             enabled: true, clothes: Channel::default(), car: Channel::default(),
-            scan: None, wardrobe: Progress::default(), garage: Progress::default(),
+            scan: None, driver_instance: None, negotiated: (false,false), wardrobe: Progress::default(), jobs: Default::default(), garage: Progress::default(), vehicle: Default::default(),
             installed: Vec::new(), added_parts: Vec::new(), clothing_requests: 0,
             part_changes: 0, part_failures: 0,
         }
@@ -115,8 +119,28 @@ fn protagonist(model: u64) -> bool {
 
 impl Appearance {
     /// Keep matching snapshots but reconcile streamed targets immediately.
+    // Run before consuming incoming events so a transition never erases a
+    // snapshot accepted on this frame, or reuses a stale one after reconnect.
+    pub(crate) fn negotiate(&mut self, channels: crate::customization::Channels) {
+        let next=(channels.clothes,channels.parts);
+        if self.negotiated==next { return; }
+        if self.negotiated.0!=next.0 {
+            self.jobs.cancel();
+            self.clothes=Channel::default();
+            self.wardrobe=Progress::default();
+            self.installed.clear();
+        }
+        if self.negotiated.1!=next.1 {
+            self.car=Channel::default();
+            self.garage=Progress::default();
+            self.vehicle=Default::default();
+            self.added_parts.clear();
+        }
+        self.negotiated=next;
+        self.scan=None;
+    }
     pub(crate) fn recheck(&mut self) {
-        vh::cancel();
+        self.jobs.cancel();
         self.wardrobe.next = None;
         self.garage.next = None;
         self.wardrobe.attempts.clear();
@@ -131,7 +155,7 @@ impl Appearance {
     }
 
     fn clear(&mut self) {
-        vh::cancel();
+        self.jobs.cancel();
         *self = Self {
             enabled: self.enabled,
             ..Default::default()
@@ -141,13 +165,20 @@ impl Appearance {
         let (Some(me), Some(s)) = (f.me, f.me_state) else {
             return;
         };
-        if self.scan.is_some_and(|t| now < t) || s.dead || s.scene {
-            return;
+        if s.dead || s.scene { return; }
+        let driver = s.vehicle.as_ref()
+            .filter(|v| f.styles.parts && f.cars && v.seat == -1 && !v.entering && v.instance != 0)
+            .map(|v| (v.model, v.instance));
+        if driver != self.driver_instance {
+            self.driver_instance = driver;
+            self.car.sent = None;
+            if driver.is_some() { self.scan = None; }
         }
+        if self.scan.is_some_and(|t| now < t) { return; }
         self.scan = Some(now + Duration::from_secs(2));
-        if protagonist(s.model)
+        if f.styles.clothes && protagonist(s.model)
             && world::model_of(m, me) == Some(s.model)
-            && let Some(keys) = vh::worn(me)
+            && let Some(keys) = crate::wardrobe::worn(me)
         {
             self.clothes.publish(
                 f.session,
@@ -159,13 +190,13 @@ impl Appearance {
                 now,
             );
         }
-        if f.cars
-            && let Some(v) = s.vehicle.as_ref().filter(|v| !v.entering && v.seat == -1)
+        if driver.is_some()
+            && let Some(v) = s.vehicle.as_ref()
             && let Some(car) = world::vehicle_of(m, me)
             && Some(car) == f.sampled_car
             && world::ped_in_seat(m, car, -1) == Some(me)
             && world::model_of(m, car) == Some(v.model)
-            && let Some(ids) = vh::parts(car)
+            && let Some(ids) = crate::car_style::parts(car)
         {
             self.car.publish(
                 f.session,
@@ -181,28 +212,35 @@ impl Appearance {
 
     fn dress(&mut self, m: &Mod, ped: Guid, model: u64, now: Instant) {
         let Some(bytes) = self.clothes.matching(model, None) else {
+            self.jobs.cancel();
             return;
         };
         if self.wardrobe.target != Some(ped) {
-            vh::cancel();
+            self.jobs.cancel();
             self.installed.clear();
         }
-        if !self.wardrobe.ready(ped, now)
-            || vh::dressing()
-            || world::model_of(m, ped) != Some(model)
-        {
+        if !self.jobs.pending() && !self.wardrobe.ready(ped, now) { return; }
+        if world::model_of(m, ped) != Some(model) {
+            self.jobs.cancel();
             return;
         }
-        let Some(actual) = vh::worn(ped) else { return };
+        if self.jobs.busy(m, ped, now) {
+            if let Some(key) = self.jobs.confirmed.take()
+                && !self.installed.contains(&key) && self.installed.len() < 128 {
+                self.installed.push(key);
+            }
+            return;
+        }
+        let Some(actual) = crate::wardrobe::worn(ped) else { return };
         let desired = bytes.as_chunks::<12>().0;
         if let Some(key) = desired
             .iter()
             .find(|k| !actual.contains(k) && self.wardrobe.allowed(item(k)))
         {
-            if vh::queue(ped, *key, false) {
+            if self.jobs.submit(m, ped, *key, false, now) {
                 self.clothing_requests += 1;
                 self.wardrobe.attempts.push(item(key));
-                if self.installed.len() < 128 && !self.installed.contains(key) {
+                if vh::style_available() && self.installed.len() < 128 && !self.installed.contains(key) {
                     self.installed.push(*key);
                 }
             }
@@ -221,7 +259,7 @@ impl Appearance {
             .iter()
             .find(|k| !desired.iter().any(|d| item(d) == item(k)) && self.wardrobe.allowed(item(k)))
         {
-            if vh::queue(ped, *key, true) {
+            if self.jobs.submit(m, ped, *key, true, now) {
                 self.clothing_requests += 1;
                 self.wardrobe.attempts.push(item(key));
             }
@@ -230,44 +268,83 @@ impl Appearance {
         self.wardrobe.audit(now);
     }
 
-    fn customize(&mut self, m: &Mod, car: Guid, v: &coop_net::Vehicle, now: Instant) {
+    fn bind_vehicle(&mut self, car: Guid, model: u64, instance: u32) {
+        if self.vehicle.instance != Some((car, model, instance)) {
+            self.added_parts.clear();
+            self.vehicle = Default::default();
+            self.vehicle.instance = Some((car, model, instance));
+            self.garage = Progress::default();
+        }
+    }
+
+    fn customize(&mut self, m: &Mod, car: Guid, ped: Guid, v: &coop_net::Vehicle, now: Instant) {
+        use crate::car_style::{Check, Edit};
+        self.bind_vehicle(car, v.model, v.instance);
         let Some(bytes) = self.car.matching(v.model, Some(v.instance)) else {
             return;
         };
-        if self.garage.target != Some(car) {
-            self.added_parts.clear();
-        }
-        if !self.garage.ready(car, now) || world::model_of(m, car) != Some(v.model) {
+        if !self.garage.ready(car, now)
+            || !stopped(v.vel)
+            || world::model_of(m, car) != Some(v.model)
+            || !world::velocity(m,car).is_some_and(|s| stopped([s.x,s.y,s.z]))
+            || !world::vacant_except(m, car, Some(ped))
+        {
             return;
         }
-        let Some(actual) = vh::parts(car) else { return };
-        self.added_parts.retain(|id| actual.contains(id));
-        if let Some(part) = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .copied()
-            .map(u32::from_le_bytes)
-            .find(|id| !actual.contains(id) && self.garage.allowed(*id))
-        {
-            self.garage.attempts.push(part);
-            if vh::install(car, part) {
-                self.part_changes += 1;
-                self.added_parts.push(part);
-            } else {
-                self.part_failures += 1;
+        let Some(actual) = crate::car_style::parts(car) else { return };
+        if let Some(edit) = self.vehicle.pending {
+            match edit.check(&actual, now) {
+                Check::Waiting => return,
+                Check::Failed => self.part_failures += 1,
+                Check::Applied => {
+                    self.part_changes += 1;
+                    if !edit.remove && !self.added_parts.contains(&edit.id) {
+                        self.added_parts.push(edit.id);
+                    }
+                }
             }
-        } else if let Some(id) = obsolete_part(&self.added_parts, bytes, &actual, &self.garage) {
-            self.garage.attempts.push(id);
-            if vh::uninstall(car, id) {
-                self.part_changes += 1;
-            } else {
+            self.vehicle.pending = None;
+        }
+        self.added_parts.retain(|id| actual.contains(id));
+        // Select only local kit items. Skip unsupported layers together so one
+        // failed colour does not consume every frame of a garage update.
+        let mut next = None;
+        let mut prepared = false;
+        for chunk in bytes.as_chunks::<4>().0 {
+            let id = u32::from_le_bytes(*chunk);
+            if actual.contains(&id) || !self.garage.allowed(id) { continue; }
+            if !prepared {
+                match self.vehicle.prepare(car, 96) {
+                    None => {
+                        self.garage.next = Some(now + Duration::from_secs(2));
+                        return;
+                    }
+                    Some(false) => return,
+                    Some(true) => prepared = true,
+                }
+            }
+            if !self.vehicle.allows(id) {
+                self.vehicle.skipped += 1;
+                self.garage.attempts.extend([id, id]);
+                continue;
+            }
+            next = Some(Edit::new(id, false, now));
+            break;
+        }
+        if let Some(edit) = next.or_else(|| obsolete_part(&self.added_parts, bytes, &actual, &self.garage)
+            .map(|id| Edit::new(id, true, now))) {
+            self.garage.attempts.push(edit.id);
+            if !self.vehicle.change(m,car,edit) {
                 self.part_failures += 1;
             }
         } else {
             self.garage.audit(now);
         }
     }
+}
+
+fn stopped(v: [f32; 3]) -> bool {
+    v[0].hypot(v[1]).hypot(v[2]) <= 0.5
 }
 
 // Never remove factory parts or discard an upgrade while its replacement
@@ -296,7 +373,9 @@ impl Feature for Appearance {
         true
     }
     fn menu(&mut self, ui: &mut Ui, _: bool) {
-        if ui.toggle("Sync outfits & vehicle parts", &mut self.enabled) {
+        if !crate::wardrobe::available() && !crate::car_style::available() {
+            ui.info("Outfits & vehicle parts", "Unavailable here");
+        } else if ui.toggle(if !crate::car_style::available() { "Sync outfits" } else if crate::wardrobe::available() { "Sync outfits & vehicle parts" } else { "Sync vehicle parts" }, &mut self.enabled) {
             self.clear();
         }
     }
@@ -312,7 +391,7 @@ impl Feature for Appearance {
         self.clear();
     }
     fn on_event(&mut self, _: &Mod, f: &Frame, e: &Event) {
-        if !self.enabled || !f.styles {
+        if !self.enabled || !f.styles.snapshots() {
             return;
         }
         if let Event::Style {
@@ -328,26 +407,26 @@ impl Feature for Appearance {
                 bytes: bytes.clone(),
             };
             if vehicle.is_some() {
-                if f.cars && self.car.receive(*id, snap) {
+                if f.styles.parts && f.cars && self.car.receive(*id, snap) {
                     self.garage.attempts.clear();
                     self.garage.next = None;
                 }
-            } else if protagonist(*model) && self.clothes.receive(*id, snap) {
-                vh::cancel();
+            } else if f.styles.clothes && protagonist(*model) && self.clothes.receive(*id, snap) {
+                self.jobs.cancel();
                 self.wardrobe.next = None;
                 self.wardrobe.attempts.clear();
             }
         }
     }
     fn step(&mut self, m: &Mod, f: &Frame) -> Option<(String, bool)> {
-        if !self.enabled || !vh::active() {
+        if !self.enabled {
             return None;
         }
         if f.retaining_styles {
-            vh::cancel();
+            self.jobs.cancel();
             return None;
         }
-        if !f.styles {
+        if !f.styles.snapshots() {
             if self.clothes.received.is_some() || self.scan.is_some() || self.car.received.is_some()
             {
                 self.clear();
@@ -367,35 +446,41 @@ impl Feature for Appearance {
                     .state_age
                     .is_some_and(|age| age < Duration::from_secs(1))
         }) else {
-            vh::cancel();
+            self.jobs.cancel();
             return None;
         };
-        if let Some(ped) = f
+        if f.styles.clothes && let Some(ped) = f
             .stand_in
             .filter(|p| Some(*p) != f.me && Some(*p) != f.companion && protagonist(s.model))
         {
             self.dress(m, ped, s.model, now);
         } else {
-            vh::cancel();
+            self.jobs.cancel();
         }
-        if f.cars
+        if f.styles.parts && f.cars
             && let (Some(car), Some(v)) = (f.their_car, s.vehicle.as_ref())
             && !v.entering && v.seat == -1
             && f.copy_instance == Some(v.instance)
         {
-            self.customize(m, car, v, now);
+            if let Some(ped) = f.stand_in
+                && v.instance != 0 && Some(car) != f.sampled_car
+                && Some(car) != f.parked_car && Some(ped) != f.me && Some(ped) != f.companion
+            {
+                self.customize(m, car, ped, v, now);
+            }
         }
         None
     }
     fn describe(&self) -> String {
         format!(
-            "enabled={} outfit_received={} vehicle_received={} clothing_requests={} part_changes={} part_failures={}",
+            "enabled={} outfit_received={} vehicle_received={} clothing_requests={} builtin_verified={} builtin_failed={} part_changes={} part_failures={} kit_skipped={} part_pending={}",
             self.enabled,
             self.clothes.received.is_some(),
             self.car.received.is_some(),
             self.clothing_requests,
+            self.jobs.verified, self.jobs.failures,
             self.part_changes,
-            self.part_failures
+            self.part_failures, self.vehicle.skipped, self.vehicle.pending.is_some()
         )
     }
 }
@@ -455,6 +540,39 @@ mod tests {
         assert!(a.wardrobe.next.is_none() && a.garage.next.is_none());
     }
 
+    #[test]
+    fn losing_parts_does_not_erase_clothing_and_vice_versa() {
+        use crate::customization::Channels;
+        let mut a=Appearance::default();
+        let mut caps=Channels { clothes:true,parts:true,plates:false };
+        a.negotiate(caps);
+        a.clothes.receive(1,Snapshot{model:world::JASON,instance:None,bytes:vec![1;12]});
+        a.car.receive(1,Snapshot{model:7,instance:Some(5),bytes:vec![2;4]});
+        caps.parts=false;
+        a.negotiate(caps);
+        assert!(a.clothes.received.is_some() && a.car.received.is_none());
+        caps.parts=true;
+        a.negotiate(caps);
+        a.car.receive(2,Snapshot{model:7,instance:Some(5),bytes:vec![2;4]});
+        caps.clothes=false;
+        a.negotiate(caps);
+        assert!(a.clothes.received.is_none() && a.car.received.is_some());
+    }
+    #[test]
+    fn changing_instance_drops_pending_changes_and_ownership() {
+        let mut a = Appearance::default();
+        let car = Guid { low: 4, high: 1 };
+        a.bind_vehicle(car, 23, 1);
+        a.added_parts.push(15);
+        a.vehicle.pending = Some(crate::car_style::Edit::new(5, false, Instant::now()));
+        a.bind_vehicle(car, 23, 1);
+        assert!(a.vehicle.pending.is_some());
+        a.bind_vehicle(car, 23, 2);
+        assert!(a.vehicle.pending.is_none() && a.added_parts.is_empty());
+        assert!(stopped([0.,0.,0.5]));
+        assert!(!stopped([0.,0.4,0.4]));
+        assert!(!stopped([0.,f32::NAN,0.]));
+    }
     #[test]
     fn reset_preserves_preference_only() {
         let mut a = Appearance::default();

@@ -136,7 +136,7 @@ impl Signals {
             return;
         }
         let Some(p) = slot.as_ref() else { return };
-        if !vicehook::active() {
+        if !crate::runtime::custom_hud() {
             return;
         }
         let at = Vector3::new(p.pos[0], p.pos[1], p.pos[2] + 1.0);

@@ -14,6 +14,7 @@
 pub mod assist;
 mod stun;
 mod session;
+pub mod combat;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,8 @@ pub const MAX_TEST_TEXT: usize = 120;
 /// 5: the host-authoritative world (entities, scripts, the save).
 /// 6: logs sent to the partner (`LogPart`)
 /// 10: appearance snapshots and active vehicle identity.
-pub const PROTOCOL: u32 = 10;
+/// 11: session-scoped combat reports and historical target references.
+pub const PROTOCOL: u32 = 11;
 /// The UDP port a host listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30140;
 /// The largest packet sent or read. Well under a typical path MTU.
@@ -1026,6 +1028,12 @@ pub fn valid_style(model: u64, vehicle: Option<u32>, bytes: &[u8]) -> bool {
 /// None for runtime means Larp. ViceHook reports its packed version and game build.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compatibility {
+    /// Optional protocol 11 diagnostic. Absent on older peers and other loaders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wingvin_abi: Option<u32>,
+    /// Native VODKA host, absent on legacy protocol 11 clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vodka_build: Option<u32>,
     pub runtime: Option<(u32, u32)>,
     pub outfits: bool,
     pub parts: bool,
@@ -1042,6 +1050,7 @@ pub struct Compatibility {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
+    Combat { id: u32, session: u64, data: combat::Combat },
     /// Guest to host, repeated until answered.
     Hello {
         protocol: u32,
@@ -1269,6 +1278,17 @@ mod tests {
         assert!(bytes.len() < MAX_PACKET);
         assert_eq!(decode(&bytes), Some(msg));
         assert!(matches!(serde_json::from_slice::<Old>(&bytes), Ok(Old::Pong { id: 3, wall: 4 })));
+    }
+
+    #[test]
+    fn wingvin_diagnostics_are_optional_on_protocol_11() {
+        let mut info = Compatibility::default();
+        let bytes = serde_json::to_vec(&info).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("wingvin_abi"));
+        assert_eq!(serde_json::from_slice::<Compatibility>(&bytes).unwrap(), info);
+        info.wingvin_abi = Some(1);
+        let msg = Msg::Pong { id: 4, wall: 5, compatibility: Some(info) };
+        assert_eq!(decode(&encode(&msg)), Some(msg));
     }
 
     #[test]

@@ -10,11 +10,12 @@ const CHANNELS: u16 = REPLICA_PRESENT - 1;
 
 pub(crate) fn local(c: &Coop) -> Compatibility {
     let (explosions, hazards) = c.features.objects.effect_settings();
+    let offer = c.features.offer();
     Compatibility {
         world: c.settings.world_sync,
         air: c.settings.air_sync,
-        objects: c.features.objects.available(),
-        doors: c.features.doors.available(),
+        objects: offer & PROPS != 0,
+        doors: offer & DOORS != 0,
         explosions,
         hazards,
         ..c.profile
@@ -34,6 +35,8 @@ pub(crate) fn compare_build(theirs: &str) -> &'static str {
 }
 
 fn runtime(info: Compatibility) -> String {
+    if let Some(v) = info.vodka_build { return format!("VODKA native {v}"); }
+    if let Some(v) = info.wingvin_abi { return format!("WingVIn ABI {v}"); }
     match info.runtime {
         None => "Larp".into(),
         Some((0, _)) => "ViceHook (unknown)".into(),
@@ -42,6 +45,7 @@ fn runtime(info: Compatibility) -> String {
 }
 
 fn game(info: Compatibility) -> String {
+    if let Some(v) = info.vodka_build { return v.to_string(); }
     match info.runtime {
         Some((_, game)) if game != 0 => game.to_string(),
         _ => "Unknown".into(),
@@ -50,7 +54,7 @@ fn game(info: Compatibility) -> String {
 
 fn support(info: Compatibility, bit: u16) -> bool {
     match bit {
-        APPEARANCE => info.outfits,
+        APPEARANCE => info.outfits || info.parts,
         PROPS => info.objects,
         DOORS => info.doors,
         _ => true,
@@ -58,7 +62,7 @@ fn support(info: Compatibility, bit: u16) -> bool {
 }
 
 fn channels() -> impl Iterator<Item = (&'static str, u16)> {
-    [("Partner", PLAYER), ("Outfits", APPEARANCE)]
+    [("Partner", PLAYER), ("Appearance", APPEARANCE)]
         .into_iter()
         .chain(OPTIONS.iter().copied())
         .chain([("Fence credits", PAYMENTS)])
@@ -109,6 +113,13 @@ impl Report {
         let Some(peer) = self.peer else {
             return "No current report";
         };
+        match (self.mine.vodka_build, peer.vodka_build) {
+            (Some(a), Some(b)) => return if a == b { "VODKA builds match" } else { "Game builds differ" },
+            (Some(_), None) | (None, Some(_)) => return "Different runtimes",
+            _ => {}
+        }
+        if self.mine.wingvin_abi != peer.wingvin_abi { return "Different runtimes"; }
+        if self.mine.wingvin_abi.is_some() { return "WingVIn ABI matches"; }
         match (self.mine.runtime, peer.runtime) {
             (None, None) => "Larp, build unknown",
             (Some((a, x)), Some((b, y))) => {
@@ -239,24 +250,24 @@ impl Report {
 
     pub(crate) fn export(&self) -> String {
         let mut text = format!(
-            "compatibility={}\nlocal_build={BUILD}\nhosting={}\nbuild_check={}\nruntime_check={}\nrole_check={}\nphase={:?}\nlocal_offer={}\npeer_offer={:?}\nnegotiated={}\n",
+            "compatibility={}\nlocal_version={}\nhosting={}\nbuild_check={}\nruntime_check={}\nrole_check={}\nphase={:?}\nlocal_offer={}\npeer_offer={}\nnegotiated={}\n",
             self.advice(),
+            env!("CARGO_PKG_VERSION"),
             self.hosting,
             self.build,
             self.runtime_check(),
             self.role_check(),
             self.phase,
             self.local_offer,
-            self.remote_offer,
+            self.remote_offer.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
             self.agreed
         );
         for (side, info) in [("local", Some(self.mine)), ("peer", self.peer)] {
             if let Some(i) = info {
                 let _ = writeln!(
                     text,
-                    "{side}_runtime={} game={} outfits={} parts={} plates={} objects={} doors={} world={} air={} explosions={} hazards={}",
-                    runtime(i),
-                    game(i),
+                    "{side}_runtime={} outfits={} parts={} plates={} objects={} doors={} world={} air={} explosions={} hazards={}",
+                    if i.vodka_build.is_some() { "VODKA".to_owned() } else { runtime(i) },
                     i.outfits,
                     i.parts,
                     i.plates,
@@ -267,6 +278,8 @@ impl Report {
                     i.explosions,
                     i.hazards
                 );
+            } else {
+                let _ = writeln!(text, "{side}_runtime=unknown");
             }
         }
         for (label, bit) in channels() {
@@ -384,6 +397,26 @@ mod tests {
             agreed: CHANNELS,
             phase: Phase::Near,
         }
+    }
+
+    #[test]
+    fn native_vodka_has_an_independent_runtime_identity() {
+        let mut report=matched();
+        report.mine=Compatibility{vodka_build:Some(1234),..Default::default()};
+        report.peer=Some(report.mine);
+        assert_eq!(runtime(report.mine),"VODKA native 1234");
+        assert_eq!(report.runtime_check(),"VODKA builds match");
+        report.peer=Some(Compatibility::default());
+        assert_eq!(report.runtime_check(),"Different runtimes");
+    }
+    #[test]
+    fn wingvin_is_not_reported_as_larp_or_vicehook() {
+        let mut report = matched();
+        report.mine = Compatibility { wingvin_abi: Some(1), ..Default::default() };
+        assert_eq!(runtime(report.mine), "WingVIn ABI 1");
+        assert_eq!(report.runtime_check(), "Different runtimes");
+        report.peer = Some(report.mine);
+        assert_eq!(report.runtime_check(), "WingVIn ABI matches");
     }
 
     #[test]

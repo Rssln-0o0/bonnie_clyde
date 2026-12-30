@@ -695,7 +695,7 @@ impl Doors {
     /// The door of `entity`, or `None`; `Err` when the native can't be called.
     fn door_of(&mut self, m: &Mod, entity: Guid) -> Result<Option<u64>, ()> {
         // Asked about the wrong object the native freezes the game.
-        if crate::vicehook::active() && !crate::vicehook::door_can_be_asked(entity).ok_or(())? {
+        if (crate::vicehook::active() || crate::runtime::vodka()) && !crate::vicehook::door_can_be_asked(entity).ok_or(())? {
             return Ok(None);
         }
         let r = call(m, GET_DOOR_FROM_ENTITY, "GET_DOOR_FROM_ENTITY", &Args::new().guid(entity)).map(|r| r.0[0]);
@@ -844,7 +844,7 @@ impl Doors {
         use crate::budget::Job;
         let interval = f.budget.interval(Job::Doors, SCAN_EVERY);
         let scan = self.listing.is_none() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= interval);
-        let sample = self.last_sample.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY);
+        let sample = self.last_sample.is_none_or(|t| now.saturating_duration_since(t) >= f.budget.broadcast(Job::Doors, SAMPLE_EVERY));
         if self.listing.is_none() && (!scan || self.no_anchor) && !sample { return; }
         let slow = |v: [f32; 3]| v[0].hypot(v[1]) < world::TOO_FAST_TO_LIST;
         let mut anchors: Vec<[f32; 3]> = world::coords(m, me).map(arr).into_iter().filter(|_| world::velocity(m, me).is_none_or(|v| slow(arr(v)))).collect();
