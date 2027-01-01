@@ -634,6 +634,20 @@ fn connected() -> (Session, Session) {
 }
 
 #[test]
+fn guest_unlock_is_a_proposal_and_only_host_sends_the_result() {
+    let (host, guest) = connected();
+    let locked = coop_net::Door { model: 7, pos: [1., 2., 3.], state: coop_net::door::LOCKED, open: 0. };
+    assert_eq!(guest.send_doors(1, std::slice::from_ref(&locked)), 0);
+    assert_eq!(host.send_doors(4, std::slice::from_ref(&locked)), 1);
+    assert!(until(|| guest.take_doors().iter().any(|(r, d)| *r == 4 && d == std::slice::from_ref(&locked))));
+    guest.request_unlock(4, locked.clone());
+    let open = coop_net::Door { state: 0, ..locked };
+    assert!(until(|| host.take_doors().iter().any(|(r,d)| *r == 4 && d == std::slice::from_ref(&open))));
+    assert_eq!(host.send_doors(5, std::slice::from_ref(&open)), 1);
+    assert!(until(|| guest.take_doors().iter().any(|(r,d)| *r == 5 && d == std::slice::from_ref(&open))));
+}
+
+#[test]
 fn worker_collects_motion_and_measures_rtt_without_game_frames() {
     let (mut host, guest) = connected();
     assert!(host.stats().threaded && guest.stats().threaded);

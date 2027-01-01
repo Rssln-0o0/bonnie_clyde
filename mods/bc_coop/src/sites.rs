@@ -14,7 +14,36 @@ pub(super) struct Sites {
     cursor: usize,
     recent: VecDeque<(Site, u8)>,
     scan: Option<Instant>,
-    retries: HashMap<Guid, u8>,
+    retries: HashMap<Guid, Attempts>,
+    applied: u64,
+    failed: u64,
+}
+
+#[derive(Default)]
+struct Attempts {
+    tried: [u8; 2],
+    pending: u8,
+}
+
+impl Attempts {
+    fn observe(&mut self, known: u8, actual: u8, missing: u8) -> (u8, u8, u8) {
+        let checked = self.pending & known;
+        self.pending &= !known;
+        let mut request = 0;
+        let mut exhausted = 0;
+        for (i, bit) in [Site::BROKEN, Site::EMPTY].into_iter().enumerate() {
+            if missing & bit != 0 {
+                if self.tried[i] < 3 {
+                    request |= bit;
+                    self.tried[i] += 1;
+                } else if checked & bit != 0 {
+                    exhausted |= bit;
+                }
+            }
+        }
+        self.pending |= request;
+        (request, checked & actual, exhausted)
+    }
 }
 
 fn same(a: &Site, b: &Site) -> bool {
@@ -75,16 +104,11 @@ impl Sites {
         let Some(want) = self.changes.iter().find(|s| same(s, &here)) else {
             return;
         };
-        let missing = want.flags & known & !here.flags;
-        if missing == 0 {
-            self.retries.remove(&g);
-            return;
-        }
-        let tries = self.retries.entry(g).or_default();
-        if *tries >= 3 {
-            return;
-        }
-        *tries += 1;
+        let retry = self.retries.entry(g).or_default();
+        let (missing, ok, failed) = retry.observe(known, here.flags, want.flags & known & !here.flags);
+        self.applied += u64::from(ok.count_ones());
+        self.failed += u64::from(failed.count_ones());
+        if missing == 0 { return; }
         if missing & Site::EMPTY != 0 && m.native_exists(n::_SET_ENTITY_FULLY_LOOTED) {
             nat!(m, _SET_ENTITY_FULLY_LOOTED, &Args::new().guid(g).bool(true));
         }
@@ -92,15 +116,18 @@ impl Sites {
         if missing & Site::BROKEN != 0 && m.native_exists(n::BREAK_ALL_OBJECT_FRAGMENT_BONES) {
             nat!(m, BREAK_ALL_OBJECT_FRAGMENT_BONES, &args);
         }
-        dlog!(
-            Info,
-            "sites",
-            "requested flags {missing} for matching object {g}, attempt {tries}"
-        );
     }
 }
 
 impl Objects {
+    pub(crate) fn outcomes(&self) -> (u64, u64) { (self.sites.applied, self.sites.failed) }
+
+    pub(crate) fn site_report(&self) -> String {
+        let n = |flag| self.sites.changes.iter().filter(|s| s.flags & flag != 0).count();
+        format!("sites_broken={}\nsites_looted={}\nsite_flags_confirmed={}\nsite_flags_exhausted={}\n",
+            n(Site::BROKEN), n(Site::EMPTY), self.sites.applied, self.sites.failed)
+    }
+
     pub(crate) fn refresh_sites(&mut self) {
         self.sites.replay = None;
         self.sites.retries.clear();
@@ -111,7 +138,7 @@ impl Objects {
     pub(super) fn site_event(&mut self, f: &Frame, change: Site) {
         if self.sites_on
             && self.props()
-            && !f.local_scene
+            && f.effects && !f.local_scene
             && f.partner
                 .state_age
                 .is_some_and(|age| age <= Duration::from_secs(2))
@@ -125,8 +152,9 @@ impl Objects {
 
     pub(super) fn site_step(&mut self, m: &Mod, f: &Frame) {
         let now = Instant::now();
-        if !self.sites_on || !self.props() || f.local_scene {
+        if !self.sites_on || !self.props() || f.local_scene || !f.effects {
             self.sites.previous.clear();
+            self.sites.retries.clear();
             self.sites.recent.clear();
             return;
         }
@@ -220,6 +248,9 @@ impl Objects {
             {
                 continue;
             }
+            if self.sites.previous.get(&g).is_some_and(|old| !same(old, &site)) {
+                self.sites.retries.remove(&g);
+            }
             if world::exists(m, g) && world::model_of(m, g) == Some(site.model) {
                 self.sites.check(m, g, site, mine);
             }
@@ -239,6 +270,16 @@ impl Objects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_loot_has_its_own_retry_budget_and_readback() {
+        let mut r = Attempts::default();
+        for _ in 0..3 { assert_eq!(r.observe(3, 0, 1).0, 1); }
+        assert_eq!(r.observe(3, 0, 3), (2, 0, 1));
+        assert_eq!(r.observe(0, 0, 0), (0, 0, 0));
+        assert_eq!(r.observe(3, 2, 1), (0, 2, 0));
+        assert_eq!(r.observe(3, 2, 1), (0, 0, 0));
+    }
+
     #[test]
     fn one_site_survives_replays_and_out_of_order_changes() {
         let mut book = Sites::default();

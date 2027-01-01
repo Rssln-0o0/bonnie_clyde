@@ -1176,7 +1176,16 @@ impl Session {
         self.send_round(to, items, |doors| Msg::Doors { round, doors })
     }
 
-    /// On the guest: the host's door rounds since the last call, oldest
+    /// Guest proposals refer to one locked entry from a recent host round.
+    pub fn request_unlock(&self, round: u32, mut door: Door) {
+        if let Some(to) = self.partner_addr().filter(|_| !self.hosting && door.is_sane()) {
+            door.state = 0;
+            door.open = 0.;
+            send(&self.socket, &self.sent, to, &Msg::Doors { round, doors: vec![door] });
+        }
+    }
+
+    /// Host receives proposals only. Guest receives authoritative rounds, oldest
     /// first.
     pub fn take_doors(&self) -> Vec<(u32, Vec<Door>)> {
         lock(&self.shared).doors.drain(..).collect()
@@ -2094,6 +2103,11 @@ impl Link {
                 }
                 s.status = Status::Waiting;
             }
+            Msg::Doors { round, doors } => {
+                if matches!(doors.as_slice(), [d] if d.is_sane() && d.state == 0 && d.open == 0.) {
+                    take_doors(&mut s, round, doors);
+                }
+            }
             // A guest has no say over the world, and hosts send the rest.
             other @ (Msg::World { .. }
             | Msg::NpcHit { .. }
@@ -2105,7 +2119,6 @@ impl Link {
             | Msg::Props { .. }
             | Msg::Boom { .. }
             | Msg::Hazards { .. }
-            | Msg::Doors { .. }
             | Msg::Scripts { .. }
             | Msg::SaveOffer { .. }
             | Msg::SaveChunk { .. }
@@ -2763,7 +2776,7 @@ mod tests {
 
     #[test]
     fn frame_gaps_require_a_post_drain_snapshot() {
-        for seconds in [5,45,120,180] {
+        for millis in [3500,5000,45000,61800,120000,180000] {
             let addr = "127.0.0.1:30140".parse().unwrap();
             let guest = Session::join_on(addr, me(), Timing::default(), Drive::Polled).unwrap();
             let link = lock(guest.polled.as_ref().unwrap());
@@ -2772,7 +2785,7 @@ mod tests {
             link.as_guest(state(1), addr);
             {
                 let mut s=lock(&guest.shared);
-                s.last_frame=Some(Instant::now()-Duration::from_secs(seconds));
+                s.last_frame=Some(Instant::now()-Duration::from_millis(millis));
                 s.limited=true;
             }
             assert!(guest.view_and_events().0.partner.unwrap().stalled());

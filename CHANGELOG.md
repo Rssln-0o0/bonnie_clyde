@@ -1,5 +1,36 @@
 # Bonnie & Clyde changelog
 
+## v0.4.5 RC1 · Protocol 11
+
+[RC1 downloads](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.5-1) · [Install and update](docs/install.md) · [Community playtest](docs/p5-v045.md)
+
+Upgrade both PCs together. This release shares protocol 11 with v0.4.0 RC2 and revises door handling.
+
+### Passenger entry and vehicles
+
+- **Ride as passenger** checks the original driver, vehicle and requested seat. Confirmation requires distinct updates. A timeout cancels entry without forcing placement. **Request driver swap** remains a separate action that requires approval.
+- The ride hint shows your actual key, follows interface scale and theme, and gives brief confirmation or a cancellation reason. Boarding suppresses repeat requests. Normal exit controls remain available.
+- Vehicle corrections pause during instability and wait for three distinct safe observations before resuming. Ownership checks, delayed provisional copies and protection for occupied vehicles aim to reduce duplicates, forced reseating and replacement during handoffs.
+- Eligible parts can be checked again after a passenger exits. Matching models, supported upgrades, plates and paint are separate concerns. Paint and layered finishes can still differ.
+- Driving prediction backs off when motion disagrees with incoming samples. Stale driver updates trigger a hold and passenger feedback. Focus mode and map interruptions can still pause local simulation or cause visible corrections.
+
+### Movement and nearby activities
+
+- On-foot replicas adapt gait and catch-up to distance, freshness and forward progress. Sprinting gets a bounded recovery window. Stops, turns, obstructions and stale samples limit prediction.
+- Nearby guests can propose an observed unlock for a known locked door. The host checks identity, proximity and current lock state, then reads the result back. Explicit unlocks, relocking and cleanup receive separate handling. Ambiguous and mission-controlled targets are excluded.
+- Door discovery and polling are spread across frames. Repeated scans and routine logging are reduced, with counters for scan cost and retries.
+- Nearby and recently hit NPCs receive priority within the existing budgets. Health changes and repeated fatal events are handled separately. Broken and looted object states now have independent retry and verification budgets.
+
+### Performance and troubleshooting
+
+- Previous crash-history inspection reads bounded chunks and stops at the newest matching record. Session teardown cancels pending work. Timing reports separate initialization, idle callbacks, setup, polling, replica work and teardown from gaps between callbacks.
+- **Paired diagnostics** is optional and off by default. Enable it on both PCs under **Diagnostics → Recovery and feedback**. Have one person press the configured mark key at each checkpoint. Save local diagnostics on both sides before leaving. The capture adds totals and the last 64 relative events for seating, authority, recovery, corrections, parts, doors and encounters. There is no automatic upload.
+- The offline comparison tool reads both timelines, compares normalized movement rates and flags incomplete alignment. Matching markers cannot prove that two reports belong to the same run.
+
+See the [release notes](RELEASE.md) for limitations and reporting instructions.
+
+---
+
 [v0.4.0 RC2 downloads](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.0-2) · [Installation and migration](docs/install.md) · [Earlier releases](https://github.com/Rssln-0o0/bonnie_clyde/releases)
 
 ## v0.4.0 RC2 · Protocol 11

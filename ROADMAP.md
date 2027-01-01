@@ -6,6 +6,10 @@ The [release list](https://github.com/Rssln-0o0/bonnie_clyde/releases) shows wha
 
 Two-player free roam, weapon and vehicle synchronization, nearby shared activities, recovery tools and interface preferences. Uses protocol 10.
 
+## v0.4.5 RC1
+
+The [community route](docs/p5-v045.md) covers boarding, driving interruptions, movement, shared access, robbery outcomes and reconnects with roles reversed. Live validation remains open. [Release notes](RELEASE.md)
+
 ## v0.4.0 candidate
 
 | Area | Included in development builds | Evidence still needed |

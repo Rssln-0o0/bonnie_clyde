@@ -57,7 +57,25 @@ pub(crate) fn snapshot_report(c: &Coop) -> String {
     data.push_str(&format!("sync_budget={}\n", c.budget.summary()));
     data.push_str(&format!("missing_natives={}\n",
         c.missing_natives.map_or_else(|| "unknown".to_owned(), |n| n.to_string())));
+    data.push_str(&c.features.appearance.parts_report());
+    data.push_str(&format!("slow_drive_samples={}\n", c.transit.slow_windows));
+    c.paired.append(&mut data);
+    data.push_str(&c.pacing.report());
+    data.push_str(&c.features.logshare.timing());
+    data.push_str(&c.features.doors.diagnostics());
+    data.push_str(&c.features.crowd.encounters());
+    data.push_str(&c.features.objects.site_report());
+    data.push_str(&format!("wanted_changes={}\nwanted_raise_requests={}\nscripted_alarm=unobserved\n",
+        c.team.counts.wanted_changes, c.team.counts.reports));
     let counts = &c.partner.counts;
+    data.push_str(&format!("foot_samples={}\nfoot_active_ms={}\nfoot_raw_over_6m={}\nfoot_render_over_6m={}\nfoot_forward_m={:.1}\nfoot_catchups={}\nfoot_snaps={}\nfoot_repeats_5s={}\n",
+        counts.foot_samples, counts.foot_active.as_millis(), counts.foot_raw_over,
+        counts.foot_render_over, counts.foot_progress_m, counts.foot_catchups, counts.foot_corrections, counts.foot_repeats));
+    if !counts.foot_active.is_zero() {
+        data.push_str(&format!("foot_snaps_per_min={:.2}\nfoot_repeats_per_min={:.2}\n",
+            counts.foot_corrections as f64 * 60.0 / counts.foot_active.as_secs_f64(),
+            counts.foot_repeats as f64 * 60.0 / counts.foot_active.as_secs_f64()));
+    }
     data.push_str(&format!("replica_phase={}\nvehicle_phase={}\ncharacter_spawns={}\nvehicle_spawns={}\ncharacter_refreshes={}\nvanished={}\nvehicles_retained={}\n",
         c.partner.lifecycle(), c.partner.car_status(), counts.ped_spawns, counts.car_spawns,
         counts.repairs, counts.vanished, counts.retained));
@@ -252,15 +270,16 @@ pub(crate) struct Perf {
     ticks: u32,
     gap_sum_ms: f64,
     gap_max_ms: f32,
+    completed: u32,
     work_sum_ms: f64,
     work_max_ms: f32,
     last_slow: Option<Instant>,
 }
 
 impl Perf {
-    pub(crate) fn tick(&mut self) {
+    pub(crate) fn tick(&mut self, start: Instant) {
         if let Some(t) = self.last_tick {
-            let gap = t.elapsed().as_secs_f32() * 1000.0;
+            let gap = start.saturating_duration_since(t).as_secs_f32() * 1000.0;
             if gap > 1000.0 {
                 dlog!(Info, "perf", "no tick for {:.1} s (a loading screen, the pause menu or a freeze)", gap / 1000.0);
             } else if gap > 250.0 {
@@ -270,10 +289,11 @@ impl Perf {
             self.gap_sum_ms += f64::from(gap);
             self.gap_max_ms = self.gap_max_ms.max(gap);
         }
-        self.last_tick = Some(Instant::now());
+        self.last_tick = Some(start);
     }
 
     pub(crate) fn work(&mut self, ms: f32) {
+        self.completed += 1;
         self.work_sum_ms += f64::from(ms);
         self.work_max_ms = self.work_max_ms.max(ms);
         if ms > 10.0 && self.last_slow.is_none_or(|t| t.elapsed() > STATS_EVERY) {
@@ -286,16 +306,30 @@ impl Perf {
     fn report(&mut self) -> String {
         let n = f64::from(self.ticks.max(1));
         let line = format!(
-            "{} ticks, {:.1} ms apart on average (worst {:.0} ms); mod work {:.2} ms average, worst {:.1} ms",
+            "{} callback intervals, {:.1} ms apart on average (worst {:.0} ms); mod work {:.2} ms average, worst {:.1} ms",
             self.ticks,
             self.gap_sum_ms / n,
             self.gap_max_ms,
-            self.work_sum_ms / n,
+            self.work_sum_ms / f64::from(self.completed.max(1)),
             self.work_max_ms
         );
         *self = Perf { last_tick: self.last_tick, last_slow: self.last_slow, ..Perf::default() };
         line
     }
+}
+
+#[test]
+fn completed_callbacks_and_intervals_use_separate_denominators() {
+    let mut p = Perf::default();
+    let now = Instant::now();
+    p.tick(now);
+    p.work(2.);
+    p.tick(now + Duration::from_millis(33));
+    p.work(4.);
+    let s = p.report();
+    assert!(s.contains("33.0 ms apart") && s.contains("3.00 ms average"));
+    p.tick(now + Duration::from_millis(66));
+    assert_eq!((p.ticks, p.completed), (1, 0));
 }
 
 /// The first lines of a log: what runs, where, with what settings.
@@ -352,6 +386,7 @@ pub(crate) fn mark(m: &Mod, c: &mut Coop, note: &str) -> String {
     let id = c.marks;
     let note = coop_net::clean_note(note);
     let sent = c.session.as_ref().is_some_and(|s| s.send_mark(id, &note));
+    if sent { c.paired.note(crate::paired::Phase::MarkSent); }
     dlog!(Info, "mark", "MARK #{id} by {} (here): {}", c.settings.name, if note.is_empty() { "(no note)" } else { &note });
     let d = dump(m, c);
     dlog!(Info, "dump", "at mark #{id} by {}:\n{d}", c.settings.name);

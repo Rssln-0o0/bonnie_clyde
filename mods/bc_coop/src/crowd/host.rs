@@ -23,6 +23,18 @@ const SEND_CAP: usize = 64;
 /// How many entities have their slower facts (health, flags, seat, weapon)
 /// read each round: new ones first, then the rest in turn.
 const DETAILS_PER_SAMPLE: usize = 24;
+
+pub(super) fn threat(task: u8) -> bool {
+    matches!(task, ent::task::FLEE | ent::task::COWER | ent::task::COVER | ent::task::HANDS_UP)
+}
+
+fn encounter_tasks(wanted: &[u16], close: &[u16], cursor: &mut u16) -> Vec<u16> {
+    if close.is_empty() { return acts::take_turns(wanted, TASKS_PER_SAMPLE, cursor); }
+    let mut selected = close.to_vec();
+    let rest: Vec<_> = wanted.iter().copied().filter(|id| !close.contains(id)).collect();
+    selected.extend(acts::take_turns(&rest, TASKS_PER_SAMPLE - selected.len(), cursor));
+    selected
+}
 /// The most entities followed, and the most started on a round (each costs
 /// a few natives a round).
 const TRACK_CAP: usize = 96;
@@ -211,6 +223,7 @@ pub(super) struct Host {
     last: Option<Instant>,
     listed: Option<Instant>,
     turn: usize,
+    recent_victim: Option<(u16, Instant)>,
     pub(super) last_sent: usize,
     /// The ids chosen last round.
     pub(super) chosen: HashSet<u16>,
@@ -228,6 +241,11 @@ pub(super) struct Host {
 const SEATS_READ: i32 = 4;
 
 impl Host {
+    fn handoff(&self, cars: [Option<Guid>; 3]) -> bool {
+        cars.into_iter().flatten().any(|car|
+            self.tracked.get(&car).is_some_and(|t| self.chosen.contains(&t.id)))
+    }
+
     /// Notes `g` is still about, or starts following it if `new` allows
     /// (it counts down the newcomers a round may take) and there is room.
     fn see(&mut self, m: &Mod, g: Guid, kind: u8, now: Instant, new: &mut usize) {
@@ -361,6 +379,9 @@ impl Crowd {
         self.host.last = Some(now);
 
         // Where each is, and the forgotten.
+        // Remove an old traffic identity as soon as a car becomes player-owned.
+        // Reuse the current roster round, not a second spawn or a new wire type.
+        let handoff = self.host.handoff([my_car, f.their_car, f.parked_car]);
         let mut gone = Vec::new();
         for (&g, t) in &mut self.host.tracked {
             if now.saturating_duration_since(t.seen) > FORGET_AFTER || skip(&g) {
@@ -411,12 +432,27 @@ impl Crowd {
         // The slower facts, the unread first, then in turn.
         let mut keys: Vec<Guid> = self.host.tracked.keys().copied().collect();
         keys.sort_unstable_by_key(|g| self.host.tracked[g].id);
+        // Share the existing read budget. Reserve at most two slots for
+        // nearby actors, including a recently hit actor regardless of sorting.
+        let mut close = Vec::new();
+        if f.effects && self.roam == Some(true) {
+            for &g in &keys {
+                let t = &self.host.tracked[&g];
+                if t.kind != ent::PED || t.detail.is_some_and(|d| d.car.is_some() || d.flags & ent::DEAD != 0) { continue; }
+                let distance = anchors.iter().flatten().map(|a| a.distance(v3(t.pos))).fold(f32::INFINITY, f32::min);
+                let hit = self.host.recent_victim.is_some_and(|(id, at)| id == t.id && now.saturating_duration_since(at) < Duration::from_secs(2));
+                if distance <= 12. || hit { close.push((!hit, distance, g, t.id)); }
+            }
+            close.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            close.truncate(2);
+        }
         let mut due: Vec<Guid> = keys
             .iter()
             .copied()
-            .filter(|g| self.host.tracked[g].detail.is_none())
-            .take(DETAILS_PER_SAMPLE)
+            .filter(|g| self.host.tracked[g].detail.is_none() && !close.iter().any(|p| p.2 == *g))
+            .take(DETAILS_PER_SAMPLE - close.len())
             .collect();
+        due.extend(close.iter().map(|p| p.2));
         if !keys.is_empty() {
             let start = self.host.turn % keys.len();
             let room = DETAILS_PER_SAMPLE.saturating_sub(due.len());
@@ -424,9 +460,10 @@ impl Crowd {
                 .iter()
                 .cycle()
                 .skip(start)
-                .take(keys.len().min(room))
+                .take(keys.len())
                 .copied()
                 .filter(|g| !due.contains(g))
+                .take(room)
                 .collect();
             self.host.turn = start + rest.len();
             due.extend(rest);
@@ -449,7 +486,8 @@ impl Crowd {
             }
         }
         let looks = acts::take_turns(&look_wanted, LOOKS_PER_SAMPLE, &mut self.host.look_cursor);
-        let tasks = acts::take_turns(&task_wanted, TASKS_PER_SAMPLE, &mut self.host.task_cursor);
+        let priority: Vec<_> = close.iter().map(|p| p.3).filter(|id| task_wanted.contains(id)).collect();
+        let tasks = encounter_tasks(&task_wanted, &priority, &mut self.host.task_cursor);
         self.counts.looks_waited += (look_wanted.len() - looks.len()) as u64;
         self.counts.tasks_waited += (task_wanted.len() - tasks.len()) as u64;
         let mut new = NEW_PER_SAMPLE;
@@ -492,6 +530,10 @@ impl Crowd {
                 self.host.see(m, car, ent::VEHICLE, now, &mut new);
             }
             if let Some(t) = self.host.tracked.get_mut(&g) {
+                if kind == ent::PED {
+                    self.counts.ped_deaths += u64::from(d.flags & ent::DEAD != 0 && prev.is_some_and(|p| p.flags & ent::DEAD == 0));
+                    self.counts.reactions += u64::from(threat(d.task) && prev.is_none_or(|p| p.task != d.task));
+                }
                 t.detail = Some(d);
                 if look.is_some() {
                     t.look_turns = t.look_turns.wrapping_add(1);
@@ -655,7 +697,11 @@ impl Crowd {
         if full {
             self.host.force = false;
             self.host.full_at = Some(now);
-            f.session.send_roster(self.host.round, self.host.chosen.iter().copied().collect());
+        }
+        if full || (handoff && self.roam == Some(true)) {
+            if !f.session.send_roster(self.host.round, self.host.chosen.iter().copied().collect()) {
+                self.host.force = true;
+            }
         }
         if ents.is_empty() {
             if choosing == 0 && self.host.last_sent != 0 {
@@ -939,6 +985,8 @@ impl Crowd {
             );
             world::set_body(m, g, to);
         } else if !world::is_dead(m, g) {
+            self.host.recent_victim = Some((id, Instant::now()));
+            self.counts.ped_hits += 1;
             dlog!(
                 Info,
                 "crowd",
@@ -953,6 +1001,20 @@ impl Crowd {
 mod tests {
     use super::*;
     use crate::crowd::guest::STALE;
+
+    #[test]
+    fn encounter_priority_keeps_other_tasks_rotating_inside_budget() {
+        let wanted: Vec<u16> = (1..=20).collect();
+        let mut cursor = 0;
+        let mut seen = HashSet::new();
+        for _ in 0..3 {
+            let batch = encounter_tasks(&wanted, &[17, 18], &mut cursor);
+            assert_eq!(batch.len(), TASKS_PER_SAMPLE);
+            assert!(batch.contains(&17) && batch.contains(&18));
+            seen.extend(batch);
+        }
+        assert_eq!(seen.len(), wanted.len());
+    }
 
     #[test]
     fn ids_are_never_zero_and_not_given_twice() {
@@ -1096,6 +1158,25 @@ mod tests {
             RESEND_STILL < STALE / 2,
             "well within the guest's stale time"
         );
+    }
+
+    #[test]
+    fn traffic_handoff_uses_only_a_previously_published_handle() {
+        let mut h = Host::default();
+        let car = Guid { low: 1, high: 8 };
+        let other = Guid { low: 2, high: 8 };
+        h.tracked.insert(car, Tracked {
+            id: 7, model: 45, kind: 0, seen: Instant::now(), pos: [0.; 3],
+            rot: [0.; 3], vel: [0.; 3], detail: None, look_turns: 0, shot_at: None,
+            sent_at: None, sent_as: None, history: Default::default(),
+        });
+        assert!(!h.handoff([Some(car), None, None]));
+        h.chosen.insert(7);
+        assert!(!h.handoff([Some(other), None, None]));
+        assert!(h.handoff([None, Some(car), None]));
+        assert!(h.handoff([None, None, Some(car)]));
+        h.tracked.remove(&car);
+        assert!(!h.handoff([Some(car), None, None]));
     }
 
     #[test]

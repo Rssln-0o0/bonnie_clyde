@@ -214,6 +214,7 @@ impl Packed {
 
 /// Asks for `model` to be loaded; whether it is now.
 pub fn load_model(m: &Mod, model: u64) -> bool {
+    let _timing = crate::pacing::probe(true);
     if nat!(m, HAS_MODEL_LOADED, &Args::new().u64(model)).is_some_and(|r| r.bool()) {
         return true;
     }
@@ -1058,15 +1059,41 @@ pub fn passenger_seats(m: &Mod, vehicle: Guid) -> i32 {
     nat!(m, GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(1, |r| r.int()).clamp(0, 15)
 }
 
-/// The first passenger seat nobody sits in.
-pub fn free_passenger_seat(m: &Mod, vehicle: Guid) -> Option<i32> {
-    (0..passenger_seats(m, vehicle)).find(|&seat| ped_in_seat(m, vehicle, seat).is_none())
+/// An unavailable seat query is never evidence of vacancy.
+pub fn seat_empty(m: &Mod, vehicle: Guid, seat: i32) -> bool {
+    nat!(m, GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(vehicle).int(seat))
+        .is_some_and(|r| !r.guid().is_some())
 }
 
-/// `TASK_ENTER_VEHICLE(ped, vehicle, no time limit, seat, walking pace, 1)`:
-/// walks to the seat's door, opens it and sits.
-pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
-    nat!(m, TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
+pub fn vehicle_alive(m: &Mod, car: Guid) -> bool {
+    nat!(m, IS_ENTITY_DEAD, &Args::new().guid(car)).is_some_and(|r| !r.bool())
+}
+
+pub fn upright(m: &Mod, car: Guid) -> bool {
+    rotation(m, car).is_some_and(|r| r.x.abs() < 55.0 && r.y.abs() < 55.0)
+}
+
+pub fn ejected(m: &Mod, ped: Guid) -> bool {
+    nat!(m, IS_PED_RAGDOLL, &Args::new().guid(ped)).is_none_or(|r| r.bool())
+}
+
+pub fn boarding_safe(m: &Mod, vehicle: Guid) -> bool {
+    rotation(m, vehicle).is_some_and(|r| r.x.abs() <= 35.0 && r.y.abs() <= 35.0)
+        && velocity(m, vehicle).is_some_and(|v| v.x.hypot(v.y).hypot(v.z) <= 1.5)
+        && vehicle_alive(m, vehicle)
+}
+
+/// The first passenger seat nobody sits in.
+pub fn free_passenger_seat(m: &Mod, vehicle: Guid) -> Option<i32> {
+    let seats = nat!(m, GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle))?.int();
+    if !(1..=15).contains(&seats) { return None; }
+    (0..seats).find(|&seat| seat_empty(m, vehicle, seat))
+}
+
+/// One bounded task. Never warp the player into a stale seat on timeout.
+pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) -> bool {
+    seat >= 0 && seat_empty(m, vehicle, seat) &&
+        nat!(m, TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(3500).int(seat).float(1.0).int(1)).is_some()
 }
 
 /// Limit the replica animation so an interrupted entry cannot keep walking
@@ -1084,8 +1111,8 @@ pub fn leave_vehicle(m: &Mod, ped: Guid, vehicle: Guid) {
 
 /// Only `driver` may take the driver's seat: someone getting in beside a
 /// stand-in is sent to a passenger seat instead of pulling it out.
-pub fn set_exclusive_driver(m: &Mod, vehicle: Guid, driver: Guid) {
-    nat!(m, SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(driver).int(0));
+pub fn set_exclusive_driver(m: &Mod, vehicle: Guid, driver: Guid) -> bool {
+    nat!(m, SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(driver).int(0)).is_some()
 }
 
 // ---- The police, the map, money.

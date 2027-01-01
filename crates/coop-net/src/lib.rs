@@ -1202,7 +1202,8 @@ pub enum Msg {
     HazardAsk { id: u32, hazard: Hazard },
     /// Host to guest, about once a second and on a change: the state of the
     /// doors and gates near either player that are not as the map has them
-    /// (locked, or open). A door left out is shut and unlocked.
+    /// (locked, open or explicitly unlocked). Omission releases control.
+    /// Guest to host only, one zero-state entry proposes an unlock for that round.
     Doors { round: u32, doors: Vec<Door> },
     /// Hole punching: sent to the other side's address before the link is
     /// up, so each router lets the other's packets in. Ignored on arrival.

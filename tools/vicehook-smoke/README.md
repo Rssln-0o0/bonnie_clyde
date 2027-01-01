@@ -10,4 +10,4 @@ Append --v030 for the unmodified v0.3.0 control. That control predates the provi
 
 Checks cover script and keyboard registration, initialization, 120 idle ticks per cycle, draw and input-block requests and unloading. This does not run VODKA, a real ViceHook DLL or any game native. Never install the mock DLL in a game. Temporary files are created outside the installation and removed by the test runner.
 
-For a candidate add --footer "v0.4.0-rc.2 | Protocol 11" with the exact expected label. Check 12 verifies one matching text draw on the opening frame using both the basic and extended interface.
+For a candidate add --footer "v0.4.5-rc.1 | Protocol 11" with the exact expected label. Check 12 verifies one matching text draw on the opening frame using both the basic and extended interface.

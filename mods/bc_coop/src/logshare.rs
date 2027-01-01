@@ -1,7 +1,7 @@
 //! Sending a log to the partner, so a player whose game crashed doesn't
 //! have to dig the file out and pass it on.
 //!
-//! At start the mod looks at the game's own crash report
+//! During active callbacks the mod checks the game's own crash report
 //! (`<data>/7952987A/crashes.log`): when its newest entry falls within the
 //! previous run's log, that run crashed, and once a partner is here the
 //! player is told so. `mod coop log send` (or the menu) sends that log,
@@ -67,6 +67,10 @@ pub struct LastRun {
 #[derive(Default)]
 pub struct LogShare {
     checked: bool,
+    inspecting: Option<Inspection>,
+    slices: u64,
+    inspect_us: u64,
+    peak_us: u64,
     last: Option<LastRun>,
     asked: Option<Which>,
     sending: Option<Sending>,
@@ -77,44 +81,56 @@ pub struct LogShare {
 }
 
 impl LogShare {
-    /// Looks at the previous run once.
+    pub(crate) fn timing(&self) -> String {
+        format!("previous_log_slices={}\nprevious_log_total_us={}\nprevious_log_peak_us={}\nprevious_log_complete={}\n",
+            self.slices, self.inspect_us, self.peak_us, self.checked)
+    }
+
     fn check(&mut self, m: &Mod) {
-        if self.checked {
-            return;
+        if self.checked { return; }
+        let start = Instant::now();
+        self.inspect(m);
+        let us = start.elapsed().as_micros() as u64;
+        self.slices += 1;
+        self.inspect_us += us;
+        self.peak_us = self.peak_us.max(us);
+    }
+
+    fn inspect(&mut self, m: &Mod) {
+        if let Some(job) = &mut self.inspecting {
+            match job.advance() {
+                Ok(false) => return,
+                Ok(true) => {
+                    if let Some(last) = &mut self.last {
+                        last.crash = job.found.take();
+                    }
+                }
+                Err(_) => dlog!(Warn, "logshare", "previous crash history could not be read"),
+            }
+            self.inspecting = None;
+            self.checked = true;
+        } else {
+            self.checked = true;
+            let Some(current) = debug::path() else { return };
+            let Some(log) = current.parent().and_then(|dir| previous_log(dir, &current)) else { return };
+            let span = log_span(&log);
+            self.last = Some(LastRun { unclosed: !closed(&log), log, crash: None });
+            if let Some((from, to)) = span
+                && let Some((dir, _)) = savesync::pick_data(&savesync::candidates(None))
+                && let Ok(file) = fs::File::open(dir.join(savesync::TITLE).join("crashes.log"))
+                && let Ok(meta) = file.metadata()
+                && meta.is_file() && meta.len() != 0
+            {
+                self.inspecting = Some(Inspection::new(file, meta.len(), from, to.saturating_add(CRASH_SLACK_S)));
+                self.checked = false;
+                return;
+            }
         }
-        self.checked = true;
-        let Some(current) = debug::path() else { return };
-        let Some(dir) = current.parent() else { return };
-        let Some(log) = previous_log(dir, &current) else {
-            dlog!(Debug, "logshare", "no earlier log to look at");
-            return;
-        };
-        let data = savesync::pick_data(&savesync::candidates(None)).map(|(p, _)| p);
-        let crashes = data.map(|d| d.join(savesync::TITLE).join("crashes.log"));
-        let span = log_span(&log);
-        let crash = match (&crashes, span) {
-            (Some(c), Some((from, to))) => fs::read_to_string(c).ok().and_then(|t| crash_within(&t, from, to + CRASH_SLACK_S)),
-            _ => None,
-        };
-        let unclosed = !closed(&log);
-        dlog!(
-            Info,
-            "logshare",
-            "the previous run's log {}: {}{}",
-            log.display(),
-            if crash.is_some() {
-                "the game crashed (its crash report is in crashes.log)"
-            } else if unclosed {
-                "it ended without the mod closing it"
-            } else {
-                "it ended normally"
-            },
-            crashes.as_ref().map_or(String::new(), |c| format!(" (crash reports: {})", c.display()))
-        );
+        let Some(LastRun { crash, unclosed, .. }) = &self.last else { return };
+        dlog!(Info, "logshare", "previous run: unclosed={unclosed}, matching crash={}", crash.is_some());
         if crash.is_some() {
             m.notify("co-op: your last game crashed. `mod coop log send` (or the co-op menu) sends its log to your partner", 10000);
         }
-        self.last = Some(LastRun { log, crash, unclosed });
     }
 
     fn start(&mut self, which: Which) -> Result<String, String> {
@@ -202,6 +218,9 @@ impl Feature for LogShare {
     fn step(&mut self, m: &Mod, f: &Frame) -> Option<(String, bool)> {
         self.check(m);
         f.session.end_quiet_log(QUIET_FOR);
+        if matches!(self.asked, Some(Which::Last)) && !self.checked {
+            return Some(("Checking previous log...".into(), false));
+        }
         if let Some(which) = self.asked.take() {
             match self.start(which) {
                 Ok(msg) => {
@@ -271,6 +290,8 @@ impl Feature for LogShare {
     }
 
     fn reset(&mut self, _m: &Mod, _me: Option<Guid>) {
+        self.asked = None;
+        self.inspecting = None;
         self.sending = None;
     }
 
@@ -335,33 +356,64 @@ pub fn parse_iso(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + se).ok()
 }
 
-/// The newest entry of the game's crash report (entries start with
-/// `unix time N, process P`) whose time is within `from..=to`.
-pub fn crash_within(text: &str, from: u64, to: u64) -> Option<String> {
-    let mut found = None;
-    let mut cur: Option<(u64, String)> = None;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("unix time ") {
-            if let Some((t, e)) = cur.take()
-                && (from..=to).contains(&t)
-            {
-                found = Some(e);
-            }
-            let t = rest.split(',').next().and_then(|n| n.trim().parse::<u64>().ok()).unwrap_or(0);
-            cur = Some((t, format!("{line}\n")));
-        } else if let Some((_, e)) = &mut cur
-            && e.len() < 16 * 1024
-        {
-            e.push_str(line);
-            e.push('\n');
+// Snapshot the file length so later appends cannot prolong this check.
+const SLICE: usize = 32 * 1024;
+const ENTRY: usize = 16 * 1024;
+struct Inspection {
+    file: fs::File,
+    left: u64,
+    buf: Vec<u8>,
+    carry: usize,
+    from: u64,
+    to: u64,
+    found: Option<String>,
+}
+
+impl Inspection {
+    fn new(file: fs::File, left: u64, from: u64, to: u64) -> Self {
+        Self { file, left, buf: vec![0; SLICE + ENTRY + 64], carry: 0, from, to, found: None }
+    }
+
+    fn advance(&mut self) -> std::io::Result<bool> {
+        let n = self.left.min(SLICE as u64) as usize;
+        self.left -= n as u64;
+        self.file.seek(SeekFrom::Start(self.left))?;
+        let start = SLICE - n;
+        self.file.read_exact(&mut self.buf[start..SLICE])?;
+        // The following block supplies the end of an entry split by a read.
+        // Its first header cannot be accepted until its preceding newline
+        // is known, unless this is the beginning of the file.
+        let window = String::from_utf8_lossy(&self.buf[start..SLICE + self.carry]);
+        self.found = newest(&window, self.left == 0, self.from, self.to);
+        if self.found.is_some() || self.left == 0 { return Ok(true); }
+        self.carry = ENTRY + 64;
+        self.buf.copy_within(0..self.carry, SLICE);
+        Ok(false)
+    }
+}
+
+fn newest(text: &str, first: bool, from: u64, to: u64) -> Option<String> {
+    let headers = text.rmatch_indices("\nunix time ").map(|(i, _)| i + 1)
+        .chain((first && text.starts_with("unix time ")).then_some(0));
+    let mut end = text.len();
+    for begin in headers {
+        let entry = &text[begin..end];
+        end = begin;
+        if entry[10..].split([',', '\n']).next().and_then(|n| n.trim().parse::<u64>().ok())
+            .is_some_and(|t| (from..=to).contains(&t)) {
+            let mut n = entry.len().min(ENTRY);
+            while !entry.is_char_boundary(n) { n -= 1; }
+            let mut found = entry[..n].replace("\r\n", "\n");
+            if found.len() < ENTRY && !found.ends_with('\n') { found.push('\n'); }
+            return Some(found);
         }
     }
-    if let Some((t, e)) = cur
-        && (from..=to).contains(&t)
-    {
-        found = Some(e);
-    }
-    found
+    None
+}
+
+#[cfg(test)]
+fn crash_within(text: &str, from: u64, to: u64) -> Option<String> {
+    newest(text, true, from, to)
 }
 
 /// The log was closed by the mod (its "closing" line is near the end).
@@ -395,6 +447,41 @@ fn log_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundaries_and_long_lines_preserve_newest_matching_entry() {
+        let text = "unix time 10, process 1\r\nold\nunix time 15, process 2\r\nnew é\nunix time 21, process 3\nlater";
+        assert_eq!(newest(text, true, 10, 20).as_deref(), Some("unix time 15, process 2\nnew é\n"));
+        assert!(newest("unix time 10\npartial", false, 0, 20).is_none());
+        let huge = format!("unix time 5\n{}", "é".repeat(SLICE));
+        assert!(newest(&huge, true, 1, 10).unwrap().len() <= ENTRY);
+    }
+
+    #[test]
+    fn inspection_limits_each_read_and_ignores_later_appends() {
+        let dir = std::env::temp_dir().join(format!("bc-inspect-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture");
+        let entry = "unix time 5, process 2\nin range é\n";
+        for split in 0..=entry.len() {
+            let mut text = format!("old\n{entry}unix time 30\n");
+            text.push_str(&"x".repeat(SLICE + 4 + split - text.len()));
+            fs::write(&path, format!("{text}unix time 6\nappended")).unwrap();
+            let mut job = Inspection::new(fs::File::open(&path).unwrap(), text.len() as u64, 0, 10);
+            assert!(!job.advance().unwrap());
+            assert_eq!(job.left, text.len() as u64 - SLICE as u64);
+            assert!(job.advance().unwrap());
+            assert_eq!(job.found.as_deref(), Some(entry));
+        }
+        fs::write(&path, format!("{}\nunix time 7\nlast", "x".repeat(SLICE * 2))).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let mut job = Inspection::new(file, fs::metadata(&path).unwrap().len(), 1, 10);
+        assert!(job.advance().unwrap() && job.left > 0);
+        assert_eq!(job.found.as_deref(), Some("unix time 7\nlast\n"));
+        drop(job);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn iso_times_parse() {

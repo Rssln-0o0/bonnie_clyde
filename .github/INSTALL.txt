@@ -1,4 +1,4 @@
-BONNIE & CLYDE | TWO-PLAYER FREE ROAM | v0.4.0 candidate | Protocol 11
+BONNIE & CLYDE | TWO-PLAYER FREE ROAM | v0.4.5 candidate | Protocol 11
 
 This is the standard ASI package. Already using ViceHook? Stay on that path.
 For standalone VODKA or WingVIn use the separate universal package.

@@ -453,6 +453,16 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
         ui.submenu("Recovery and feedback", |ui| {
             if connected {
                 ui.submenu("Resync tools", |ui| c.roam.recovery.menu(ui));
+                let mut enabled = c.paired.on();
+                if ui.toggle("Paired diagnostics", &mut enabled) {
+                    c.paired.enable(enabled);
+                    if enabled { c.paired.sample(crate::paired::values(c)); }
+                }
+                if enabled {
+                    ui.info("Enable on both PCs", "Local only");
+                    ui.info("Mark both timelines", key_name(c.settings.mark_key));
+                    ui.info("Save each report", "Before leaving");
+                }
                 ui.info("World refresh requests", c.features.crowd.repairs.to_string());
                 ui.info("Suppressed hits", c.roam.suppressed.to_string());
                 ui.info("Site records", c.features.objects.site_count().to_string());
@@ -465,6 +475,8 @@ pub(crate) fn build_menu(ui: &mut larp_mod_api::menu::Ui, c: &mut Coop, actions:
                 ui.info("RTT, bytes and stalls", "Aggregates");
                 ui.info("Jitter, gaps, quality", "Estimates");
                 ui.info("Reports", "Manual, local only");
+                ui.info("Paired diagnostics", "Opt-in, last 64 events");
+                ui.info("Timing and counts", "No mark text");
                 ui.info("Sync, recovery, loot", "Status and counts");
                 ui.info("Names, codes, addresses", "Excluded");
                 ui.info("Location", "Local logs folder");

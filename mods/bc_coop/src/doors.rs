@@ -1,11 +1,6 @@
-//! The host's doors and gates on the guest (world-sync gap 6). Off by
-//! default, experimental.
-//!
-//! Both games have the same doors, so only the ones **not as the map has
-//! them** go over the wire: locked, or held open. The host sends a round of
-//! those near either player about once a second, and at once when one
-//! changes ([`coop_net::Session::send_doors`]). A door left out of a round
-//! is shut and unlocked; an empty round says all of them are.
+//! Host door overrides. Confirmed unlocks remain explicit after closing.
+//! Guest proposals reference locked doors in the current host round.
+//! Omission releases the override.
 //!
 //! **Finding the doors (host).** The game has no "list the doors" native.
 //! The mission scripts name their doors by a 32-bit hash
@@ -274,6 +269,16 @@ const UNLISTED_FOR: Duration = Duration::from_secs(5);
 /// The most an item set may list, and new objects asked about per scan.
 const MAX_LISTED: i32 = 1024;
 const PROBES_PER_SCAN: usize = 48;
+const PROBES_PER_FRAME: usize = 4;
+const CHECKS_PER_FRAME: usize = 4;
+
+fn queue_candidates<T: Copy>(listed: &[T], cursor: &mut usize) -> Vec<T> {
+    if listed.is_empty() { return Vec::new(); }
+    let start = *cursor % listed.len();
+    let take = listed.len().min(PROBES_PER_SCAN);
+    *cursor = (start + take) % listed.len();
+    listed.iter().cycle().skip(start).take(take).copied().collect()
+}
 /// Items read from the listing's item sets per frame (all sets together):
 /// a full listing of two sets of [`MAX_LISTED`] takes 32 frames.
 const LISTED_PER_FRAME: usize = 64;
@@ -304,6 +309,31 @@ struct HostDoor {
     ratio: f32,
     locked: bool,
     open_since: Option<Instant>,
+    unlock: bool,
+    pending_unlock: bool,
+}
+
+impl HostDoor {
+    fn observe_lock(&mut self, value: Option<bool>) -> bool {
+        self.pending_unlock = match value {
+            Some(true) => { self.locked = true; self.unlock = false; false }
+            Some(false) if self.locked && self.pending_unlock => {
+                self.locked = false;
+                self.unlock = true;
+                self.pending_unlock = false;
+                return true;
+            }
+            Some(false) if self.locked => true,
+            _ => false,
+        };
+        false
+    }
+}
+
+fn requested(round: u32, current: u32, door: &Door, sent: &[Door], guest: [f32; 3]) -> bool {
+    round == current && door.is_sane() && door.state == 0 && door.open == 0.
+        && dist3(guest, door.pos) <= 3.0
+        && sent.iter().any(|d| d.model == door.model && d.pos == door.pos && d.state & door::LOCKED != 0)
 }
 
 /// Since when a door is open, from its newest ratio.
@@ -328,7 +358,7 @@ fn wire_state(d: &HostDoor, now: Instant) -> Option<Door> {
     if open {
         state |= door::OPEN;
     }
-    (state != 0).then(|| Door { model: d.model, pos: d.pos, state, open: if open { quantise(d.ratio) } else { 0.0 } })
+    (state != 0 || d.unlock).then(|| Door { model: d.model, pos: d.pos, state, open: if open { quantise(d.ratio) } else { 0.0 } })
 }
 
 /// A door's name on the wire, as a key: its model and place to the
@@ -422,8 +452,6 @@ const SHOW_RADIUS: f32 = 80.0;
 /// The open ratio is pushed again when the door is this far off it, at most
 /// this often.
 const RATIO_OFF: f32 = 0.1;
-/// How long a door given back has to swing home before it is read again.
-const SWING: Duration = Duration::from_secs(3);
 const PUSH_EVERY: Duration = Duration::from_millis(500);
 /// Wrong-model answers from `the closest listed object` with no right one
 /// before it is taken for talking nonsense.
@@ -589,7 +617,7 @@ enum Slot {
     Look(Instant),
     /// The guest's own door, and when its object was last found there: the
     /// object's id lapses, the handle does not.
-    Own { handle: u64, found: Instant },
+    Own { handle: u64, entity: Guid },
 }
 
 struct Mine {
@@ -597,12 +625,29 @@ struct Mine {
     slot: Slot,
     applied: Applied,
     pushed: Option<Instant>,
+    last_check: Option<Instant>,
+    seen_locked: bool,
+    unlocked_reads: u8,
+    requested: Option<u32>,
+    pending: Option<bool>,
+    failed: u8,
+    flag: i32,
 }
 
 #[derive(Default)]
 struct Counts {
     scans: u64,
     probed: u64,
+    repeat: u64,
+    stale: u64,
+    far: u64,
+    expired: u64,
+    invalid: u64,
+    slices: u64,
+    probe_us: u64,
+    max_probe_us: u64,
+    log_us: u64,
+    summaries: u64,
     /// Readings of a guest's door that stood open as the host's.
     held: u64,
     rounds: u64,
@@ -613,6 +658,11 @@ struct Counts {
     locks: u64,
     ratios: u64,
     undone: u64,
+    transitions: u64,
+    proposals: u64,
+    accepted: u64,
+    lock_ok: u64,
+    lock_failed: u64,
 }
 
 #[derive(Default)]
@@ -627,10 +677,16 @@ pub struct Doors {
     counts: Counts,
     // The host.
     known: HashMap<u64, HostDoor>,
+    unlocked: HashSet<Key>,
+    owned: HashMap<Key, (Guid, u64, i32)>,
     not_doors: HashSet<Guid>,
     listing: Option<Listing>,
-    /// Doors given back at a ratio, read once more a little later.
-    returned: Vec<(u64, f32, Instant)>,
+    deferred: Vec<Guid>,
+    probe_cursor: usize,
+    guest_cursor: usize,
+    scan_objects: usize,
+    scan_items: usize,
+    last_summary: Option<Instant>,
     sample_at: usize,
     last_scan: Option<Instant>,
     no_anchor: bool,
@@ -656,6 +712,21 @@ const LOCK_FLAG: i32 = 15;
 
 impl Doors {
     /// What the guest heard of the host's doors, for `autotest.rs`.
+    pub(crate) fn outcomes(&self) -> (u64, u64, u64) {
+        let c = &self.counts;
+        (c.transitions + c.accepted, c.lock_ok + c.accepted, c.lock_failed)
+    }
+
+    pub(crate) fn diagnostics(&self) -> String {
+        let c = &self.counts;
+        let mut report = format!("door_scans={}\ndoor_probes={}\ndoor_repeated={}\ndoor_stale={}\ndoor_far={}\ndoor_expired={}\ndoor_invalid={}\ndoor_slices={}\ndoor_probe_us={}\ndoor_peak_slice_us={}\ndoor_summaries={}\ndoor_summary_us={}\n",
+            c.scans, c.probed, c.repeat, c.stale, c.far, c.expired, c.invalid, c.slices,
+            c.probe_us, c.max_probe_us, c.summaries, c.log_us);
+        report.push_str(&format!("door_transitions={}\ndoor_proposals={}\ndoor_accepted={}\ndoor_lock_ok={}\ndoor_lock_failed={}\ndoor_matched={}\ndoor_rounds_received={}\n",
+            c.transitions, c.proposals, c.accepted, c.lock_ok, c.lock_failed, c.matched, c.taken));
+        report
+    }
+
     pub fn world_seen(&self, w: &mut crate::autotest::World) {
         w.doors_heard = self.counts.taken;
         w.doors_matched = self.counts.matched;
@@ -833,6 +904,7 @@ impl Doors {
 
     /// Lets go of a listing half read, its item sets with it.
     fn drop_listing(&mut self, m: &Mod) {
+        self.deferred.clear();
         if let Some(l) = self.listing.take() {
             destroy(m, &l);
         }
@@ -843,9 +915,9 @@ impl Doors {
         let Some(me) = f.me else { return };
         use crate::budget::Job;
         let interval = f.budget.interval(Job::Doors, SCAN_EVERY);
-        let scan = self.listing.is_none() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= interval);
+        let scan = self.deferred.is_empty() && self.listing.is_none() && self.last_scan.is_none_or(|t| now.saturating_duration_since(t) >= interval);
         let sample = self.last_sample.is_none_or(|t| now.saturating_duration_since(t) >= f.budget.broadcast(Job::Doors, SAMPLE_EVERY));
-        if self.listing.is_none() && (!scan || self.no_anchor) && !sample { return; }
+        if self.deferred.is_empty() && self.listing.is_none() && (!scan || self.no_anchor) && !sample { return; }
         let slow = |v: [f32; 3]| v[0].hypot(v[1]) < world::TOO_FAST_TO_LIST;
         let mut anchors: Vec<[f32; 3]> = world::coords(m, me).map(arr).into_iter().filter(|_| world::velocity(m, me).is_none_or(|v| slow(arr(v)))).collect();
         if let Some(them) = f.them.filter(|t| slow(t.vel)) {
@@ -870,19 +942,29 @@ impl Doors {
         if self.listing.is_some() && self.walk(m) {
             let l = self.listing.take().unwrap_or_default();
             destroy(m, &l);
-            self.scan(m, f, &anchors, l.items);
+            self.scan(f, &anchors, l.items);
+        }
+        if !self.deferred.is_empty() {
+            let start = Instant::now();
+            self.probe(m, f, &anchors);
+            let elapsed = start.elapsed().as_micros() as u64;
+            self.counts.slices += 1;
+            self.counts.probe_us += elapsed;
+            self.counts.max_probe_us = self.counts.max_probe_us.max(elapsed);
             if !self.active() {
                 return;
             }
         }
         if sample {
+            self.requests(m, f);
+            if !self.active() { return; }
             self.last_sample = Some(now);
             self.sample(m, f, &anchors, now);
         }
     }
 
     /// Finds the doors among the objects a listing near the players gave.
-    fn scan(&mut self, m: &Mod, f: &Frame, anchors: &[[f32; 3]], listed: Vec<Guid>) {
+    fn scan(&mut self, f: &Frame, anchors: &[[f32; 3]], listed: Vec<Guid>) {
         self.counts.scans += 1;
         let now = Instant::now();
         let skip: Vec<Guid> = [f.me, f.stand_in, f.their_car].into_iter().flatten().collect();
@@ -893,28 +975,52 @@ impl Doors {
         if self.not_doors.len() > NOT_DOORS_CAP {
             self.not_doors.clear();
         }
-        let mut objects = 0usize;
-        let mut probes = 0usize;
+        self.scan_items = items;
+        self.scan_objects = 0;
+        let mut unknown = Vec::new();
+        let index: HashMap<_, _> = self.known.values().map(|d| (d.entity, d.handle)).collect();
         for g in listed {
-            if self.not_doors.contains(&g) {
-                objects += 1;
-                continue;
-            }
-            if let Some(d) = self.known.values_mut().find(|d| d.entity == g) {
+            if let Some(d) = index.get(&g).and_then(|h| self.known.get_mut(h)) {
                 d.seen = now;
-                objects += 1;
+                self.counts.repeat += 1;
+                self.scan_objects += 1;
+            } else if self.not_doors.contains(&g) {
+                self.scan_objects += 1;
+            } else {
+                unknown.push(g);
+            }
+        }
+        self.deferred = queue_candidates(&unknown, &mut self.probe_cursor);
+        if self.scan_objects > 0 { self.no_objects = 0; }
+        self.known.retain(|_, d| {
+            if self.handles.is_none(d.handle) { self.counts.invalid += 1; }
+            else if !anchors.iter().any(|a| flat(*a, d.pos) <= KEEP_RADIUS) { self.counts.far += 1; }
+            else if now.saturating_duration_since(d.seen) >= UNLISTED_FOR { self.counts.expired += 1; }
+            else { return true; }
+            false
+        });
+    }
+
+    fn probe(&mut self, m: &Mod, f: &Frame, anchors: &[[f32; 3]]) {
+        let now = Instant::now();
+        for _ in 0..PROBES_PER_FRAME {
+            let Some(g) = self.deferred.pop() else { break };
+            if [f.me, f.stand_in, f.their_car].contains(&Some(g)) || !world::exists(m, g) {
+                self.counts.stale += 1;
                 continue;
             }
-            if probes >= PROBES_PER_SCAN {
-                break;
-            }
-            probes += 1;
             let obj = call(m, n::IS_ENTITY_AN_OBJECT, "IS_ENTITY_AN_OBJECT", &Args::new().guid(g)).map(Result4::bool);
             self.checks.first(Nat::AnObject, || format!("{obj:?}"));
             if obj != Some(true) {
                 continue;
             }
-            objects += 1;
+            self.scan_objects += 1;
+            let (Some(model), Some(pos)) = (world::model_of(m, g), world::coords(m, g)) else { continue };
+            if model == 0 || !anchors.iter().any(|a| dist3(*a, arr(pos)) <= KEEP_RADIUS)
+                || crate::crowd::mission_entity(m, g) != Some(false) {
+                self.counts.stale += 1;
+                continue;
+            }
             self.counts.probed += 1;
             let handle = match self.door_of(m, g) {
                 Ok(h) => h,
@@ -928,12 +1034,10 @@ impl Doors {
                 continue;
             };
             if let Some(d) = self.known.get_mut(&handle) {
-                (d.entity, d.seen) = (g, now);
-                continue;
-            }
-            let (Some(model), Some(pos)) = (world::model_of(m, g), world::coords(m, g)) else { continue };
-            if model == 0 {
-                self.not_doors.insert(g);
+                if d.model == model && dist3(d.pos, arr(pos)) <= 0.45 {
+                    (d.entity, d.seen) = (g, now);
+                    self.counts.repeat += 1;
+                } else { self.counts.invalid += 1; }
                 continue;
             }
             // A door must answer a sane ratio; else it is no door after all.
@@ -945,21 +1049,54 @@ impl Doors {
                 continue;
             };
             let pos = round2(arr(pos));
-            dlog!(Debug, "doors", "a door: object {g} ({model:016x}) at {}, handle {handle:#x}, ratio {ratio:.2}", crate::debug::a3(pos));
-            self.known.insert(handle, HostDoor { handle, entity: g, seen: now, model, pos, ratio, locked: false, open_since: None });
+            self.known.insert(handle, HostDoor { handle, entity: g, seen: now, model, pos, ratio, locked: false, open_since: None, unlock: false, pending_unlock: false });
         }
-        if items > 0 && objects == 0 {
+        if !self.deferred.is_empty() { return; }
+        if self.scan_items > 0 && self.scan_objects == 0 {
             self.no_objects += 1;
             if self.no_objects >= NO_OBJECTS {
                 self.give_up(m, format!("{NO_OBJECTS} listings in a row had items but no object"));
             }
-        } else if objects > 0 {
+        } else if self.scan_objects > 0 {
             self.no_objects = 0;
         }
-        // Handles learned since for "no door", and doors far from both.
-        let near = |p: [f32; 3]| anchors.iter().any(|a| flat(*a, p) <= KEEP_RADIUS);
-        let handles = &self.handles;
-        self.known.retain(|_, d| near(d.pos) && !handles.is_none(d.handle) && now.saturating_duration_since(d.seen) < UNLISTED_FOR);
+        if self.last_summary.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(30)) {
+            self.last_summary = Some(now);
+            let start = Instant::now();
+            dlog!(Debug, "doors", "discovery totals: {} scans, {} probes, {} repeated, {} tracked",
+                self.counts.scans, self.counts.probed, self.counts.repeat, self.known.len());
+            self.counts.summaries += 1;
+            self.counts.log_us += start.elapsed().as_micros() as u64;
+        }
+    }
+
+    fn requests(&mut self, m: &Mod, f: &Frame) {
+        let queued = f.session.take_doors();
+        let Some(peer) = f.them.filter(|p| f.effects && !f.local_scene && !p.scene && !p.dead && p.vehicle.is_none()) else { return };
+        for (round, batch) in queued.into_iter().take(4) {
+            let [door] = batch.as_slice() else { continue };
+            if !requested(round, self.round, door, self.sent_round.as_deref().unwrap_or_default(), peer.pos)
+                || self.last_send.is_none_or(|t| t.elapsed() > SEND_EVERY * 2)
+                || self.owned.len() >= 128 { continue; }
+            let Some(d) = self.known.values().find(|d| d.locked && d.model == door.model && d.pos == door.pos) else { continue };
+            let (g, h) = (d.entity, d.handle);
+            if self.known.values().any(|other| other.handle != h && other.model == door.model && dist3(other.pos, door.pos) < 0.9)
+                || !matches_entity(m, g, door) || self.door_of(m, g) != Ok(Some(h))
+                || self.locked(m, h) != Some(true) || !self.active() { continue; }
+            if !self.act(m, h, Act::Lock(false)) { return; }
+            self.owned.insert(key(door), (g, h, self.flag()));
+            if self.locked(m, h) == Some(false) {
+                self.counts.accepted += 1;
+                if let Some(d) = self.known.get_mut(&h) {
+                    d.locked = false;
+                    d.unlock = true;
+                    d.pending_unlock = false;
+                }
+            } else {
+                self.counts.lock_failed += 1;
+            }
+            break;
+        }
     }
 
     /// Reads the known doors and sends a round when due or changed.
@@ -970,10 +1107,17 @@ impl Doors {
         let (picked, next) = in_turn(handles.len(), self.sample_at, SAMPLED_PER_TICK);
         self.sample_at = next;
         for handle in picked.into_iter().map(|i| handles[i]) {
+            let d = &self.known[&handle];
+            let g = d.entity;
+            let identity = Door { model: d.model, pos: d.pos, state: 0, open: 0. };
+            if !matches_entity(m, g, &identity) || self.door_of(m, g) != Ok(Some(handle)) {
+                self.known.remove(&handle);
+                self.counts.invalid += 1;
+                continue;
+            }
             let Some(ratio) = self.ratio(m, handle) else {
-                if !self.active() {
-                    return;
-                }
+                if !self.active() { return; }
+                if let Some(d) = self.known.get_mut(&handle) { d.pending_unlock = false; }
                 continue;
             };
             let locked = self.locked(m, handle);
@@ -989,11 +1133,14 @@ impl Doors {
             if let Some(d) = self.known.get_mut(&handle) {
                 d.ratio = ratio;
                 d.open_since = open_since(d.open_since, ratio, now);
-                if let Some(l) = locked {
-                    if l != d.locked {
-                        dlog!(Info, "doors", "door {:016x} at {} {} here", d.model, crate::debug::a3(d.pos), if l { "locked" } else { "unlocked" });
-                    }
-                    d.locked = l;
+                if d.observe_lock(locked) { self.counts.transitions += 1; }
+                let k = (d.model, d.pos.map(|v| (v * 100.).round() as i32));
+                if locked == Some(true) {
+                    self.unlocked.remove(&k);
+                    self.owned.remove(&k);
+                } else if locked == Some(false) {
+                    if d.unlock && self.unlocked.len() < 512 { self.unlocked.insert(k); }
+                    d.unlock |= self.unlocked.contains(&k);
                 }
             }
         }
@@ -1004,9 +1151,6 @@ impl Doors {
         let due = self.last_send.is_none_or(|t| now.saturating_duration_since(t) >= SEND_EVERY);
         if !(changed || due) {
             return;
-        }
-        if changed {
-            dlog!(Info, "doors", "doors not as the map has them: {} ({})", round.len(), describe_round(&round));
         }
         self.round = self.round.wrapping_add(1);
         f.session.send_doors(self.round, &round);
@@ -1029,6 +1173,14 @@ impl Doors {
         self.no_anchor = false;
         self.last_scan = None;
         self.last_sample = None;
+        for ((model, pos), (g, h, flag)) in std::mem::take(&mut self.owned) {
+            let d = Door { model, pos: pos.map(|v| v as f32 / 100.), state: 0, open: 0. };
+            if matches_entity(m, g, &d) && self.door_of(m, g) == Ok(Some(h))
+                && read_flag(m, h, flag) == Some(false) {
+                call(m, SET_DOOR_FLAG, "SET_DOOR_FLAG", &Args::new().u64(h).u64(flag as u64).bool(true));
+            }
+        }
+        self.unlocked.clear();
         self.known.clear();
         self.not_doors.clear();
         self.sent_round = None;
@@ -1049,34 +1201,35 @@ impl Doors {
         let mine: HashSet<Key> = self.mine.keys().copied().collect();
         let (add, drop) = plan(&wanted, &mine);
         for k in drop {
-            self.release(m, k, "as the map has it again");
+            self.release(m, k);
         }
         for d in &wanted {
             let k = key(d);
             if add.contains(&k) {
-                dlog!(Info, "doors", "the host's door {:016x} at {} is {}", d.model, crate::debug::a3(d.pos), state_words(d));
-                self.mine.insert(k, Mine { want: d.clone(), slot: Slot::Look(now), applied: Applied::default(), pushed: None });
+                self.mine.insert(k, Mine { want: d.clone(), slot: Slot::Look(now), applied: Applied::default(), pushed: None, last_check: None, seen_locked: false, unlocked_reads: 0, requested: None, pending: None, failed: 0, flag: self.flag() });
             } else if let Some(c) = self.mine.get_mut(&k) {
+                if (c.want.state ^ d.state) & door::LOCKED != 0 {
+                    c.failed = 0;
+                    c.pending = None;
+                    c.seen_locked = false;
+                    c.unlocked_reads = 0;
+                }
                 c.want = d.clone();
             }
-        }
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.returned).into_iter().partition(|r| now.saturating_duration_since(r.2) >= SWING);
-        self.returned = later;
-        for (handle, want, _) in due {
-            let r = call(m, GET_DOOR_OPEN_RATIO, "GET_DOOR_OPEN_RATIO", &Args::new().u64(handle)).map(Result4::float);
-            dlog!(Debug, "doors", "the door {handle:#x} given back at {want:.2} is at {r:.2?}");
         }
         let mut looks = 0;
         let mut keys: Vec<Key> = self.mine.keys().copied().collect();
         keys.sort_unstable();
-        for k in keys {
+        let (batch, next) = in_turn(keys.len(), self.guest_cursor, CHECKS_PER_FRAME);
+        self.guest_cursor = next;
+        for k in batch.into_iter().map(|i| keys[i]) {
             let Some(c) = self.mine.get(&k) else { continue };
             match c.slot {
                 Slot::Look(when) if now >= when && looks < LOOKS_PER_FRAME => {
                     looks += 1;
                     self.look(m, k, now);
                 }
-                Slot::Own { handle, found } => self.keep(m, k, handle, found, now),
+                Slot::Own { handle, entity } => self.keep(m, f, k, handle, entity, now),
                 Slot::Look(_) => {}
             }
             if !self.active() {
@@ -1105,6 +1258,10 @@ impl Doors {
             self.give_up(m, format!("the closest listed object gave {WRONG_MODELS} objects of another model and none of the one asked"));
             return;
         }
+        // Do not let two close, identical leaves resolve to one object.
+        let found = found.filter(|&g| matches_entity(m, g, &want)
+            && !self.mine.iter().any(|(other, c)| *other != k && c.want.model == want.model
+                && dist3(c.want.pos, want.pos) < 0.9));
         let handle = match found.map(|g| self.door_of(m, g)) {
             Some(Err(())) => {
                 self.give_up(m, format!("{} could not be called", Nat::DoorOf.name()));
@@ -1113,16 +1270,15 @@ impl Doors {
             Some(Ok(h)) => h,
             None => None,
         };
+        let handle = handle.filter(|h| !self.mine.values().any(|v| matches!(v.slot, Slot::Own { handle, .. } if handle == *h)));
         let Some(c) = self.mine.get_mut(&k) else { return };
         match (found, handle) {
             (Some(entity), Some(handle)) => {
                 self.counts.matched += 1;
-                dlog!(Debug, "doors", "the host's door {:016x} is this game's object {entity}, door {handle:#x}", want.model);
-                c.slot = Slot::Own { handle, found: now };
+                c.slot = Slot::Own { handle, entity };
             }
-            (Some(entity), None) => {
+            (Some(_), None) => {
                 self.counts.not_found += 1;
-                dlog!(Debug, "doors", "this game's object {entity} ({:016x}) is no door here", want.model);
                 c.slot = Slot::Look(now + LOOK_AGAIN);
             }
             (None, _) => {
@@ -1133,18 +1289,22 @@ impl Doors {
     }
 
     /// Keeps one of the guest's doors as the host's is.
-    fn keep(&mut self, m: &Mod, k: Key, handle: u64, found: Instant, now: Instant) {
-        let due = now.saturating_duration_since(found) >= LOOK_AGAIN;
-        let here = !due || self.mine.get(&k).is_some_and(|c| stands(m, &c.want));
-        if here && due && let Some(c) = self.mine.get_mut(&k) {
-            c.slot = Slot::Own { handle, found: now };
-        }
+    fn keep(&mut self, m: &Mod, f: &Frame, k: Key, handle: u64, entity: Guid, now: Instant) {
+        let Some(c) = self.mine.get_mut(&k) else { return };
+        if c.last_check.is_some_and(|at| now.saturating_duration_since(at) < SAMPLE_EVERY) { return; }
+        c.last_check = Some(now);
+        let here = matches_entity(m, entity, &c.want) && self.door_of(m, entity) == Ok(Some(handle));
         if !here || self.handles.is_none(handle) {
             if let Some(c) = self.mine.get_mut(&k) {
                 // Streamed out (and in again later, as a new object).
                 c.slot = Slot::Look(now + LOOK_AGAIN);
                 c.applied = Applied::default();
                 c.pushed = None;
+                c.seen_locked = false;
+                c.unlocked_reads = 0;
+                c.pending = None;
+                c.failed = 0;
+                c.requested = None;
             }
             return;
         }
@@ -1152,21 +1312,49 @@ impl Doors {
         // The door's own state, read before anything is written to it (and
         // again on later frames while a read failed).
         let mut first_ratio = None;
-        if applied.was_locked.is_none() {
-            applied.was_locked = self.locked(m, handle);
-            if !self.active() {
-                return;
+        let Some(actual) = self.locked(m, handle) else {
+            if let Some(c) = self.mine.get_mut(&k) {
+                c.seen_locked = false;
+                c.unlocked_reads = 0;
+            }
+            return;
+        };
+        applied.was_locked.get_or_insert(actual);
+        let Some(c) = self.mine.get_mut(&k) else { return };
+        if let Some(expected) = c.pending.take() {
+            if expected == actual {
+                self.counts.lock_ok += 1;
+                c.failed = 0;
+            } else {
+                self.counts.lock_failed += 1;
+                c.failed = c.failed.saturating_add(1);
             }
         }
+        if (want.state & door::LOCKED != 0) == actual { c.failed = 0; }
+        if c.failed >= 3 { return; }
+        let near = f.effects && f.me_state.is_some_and(|s| !s.dead && !s.scene && s.vehicle.is_none()
+            && dist3(s.pos, want.pos) <= 3.);
+        if actual || want.state & door::LOCKED == 0 || !near {
+            c.seen_locked = actual && near;
+            c.unlocked_reads = 0;
+        } else if c.seen_locked {
+            c.unlocked_reads = c.unlocked_reads.saturating_add(1);
+            if c.unlocked_reads >= 2 && c.unlocked_reads <= 10
+                && let Some(round) = self.book.current && c.requested != Some(round) {
+                f.session.request_unlock(round, want.clone());
+                self.counts.proposals += 1;
+                c.requested = Some(round);
+            }
+            if c.unlocked_reads <= 10 { return; }
+            c.seen_locked = false;
+        }
+        if applied.locked.is_some_and(|l| l != actual) { applied.locked = None; }
         if applied.was_ratio.is_none() {
             first_ratio = self.ratio(m, handle);
             applied.was_ratio = first_ratio;
             if !self.active() {
                 return;
             }
-        }
-        if let (Some(r), Some(l)) = (first_ratio, applied.was_locked) {
-            dlog!(Debug, "doors", "this game's door {handle:#x} was {} at ratio {r:.2}: given back so", if l { "locked" } else { "unlocked" });
         }
         let now_ratio = match first_ratio {
             Some(r) => Some(r),
@@ -1184,13 +1372,15 @@ impl Doors {
         if let Some(c) = self.mine.get_mut(&k) {
             c.applied = applied;
         }
-        for a in acts(&want, applied, now_ratio, pushed.map(|t| now.saturating_duration_since(t))) {
+        let observed = Applied { locked: Some(actual), ..applied };
+        for a in acts(&want, observed, now_ratio, pushed.map(|t| now.saturating_duration_since(t))) {
             if !self.act(m, handle, a) {
                 return;
             }
             applied = after(applied, a);
             if let Some(c) = self.mine.get_mut(&k) {
                 c.applied = applied;
+                if let Act::Lock(on) = a { c.pending = Some(on); }
                 if let Act::Ratio(_) = a {
                     c.pushed = Some(now);
                 }
@@ -1200,27 +1390,30 @@ impl Doors {
 
     /// Gives one door back as this game had it before: only what this mod
     /// changed, back to the flag and ratio it read first.
-    fn release(&mut self, m: &Mod, k: Key, why: &str) {
+    fn release(&mut self, m: &Mod, k: Key) {
         let Some(c) = self.mine.remove(&k) else { return };
-        if let Slot::Own { handle, .. } = c.slot
-            && stands(m, &c.want)
+        if let Slot::Own { handle, entity } = c.slot
+            && matches_entity(m, entity, &c.want) && self.door_of(m, entity) == Ok(Some(handle))
         {
-            let steps = undo(c.applied);
+            let mut owned = c.applied;
+            if owned.locked.is_some() && read_flag(m, handle, c.flag) != owned.locked { owned.locked = None; }
+            if let Some(value) = owned.open
+                && call(m, GET_DOOR_OPEN_RATIO, "GET_DOOR_OPEN_RATIO", &Args::new().u64(handle))
+                    .is_none_or(|r| !sane_ratio(r.float()) || (r.float() - value).abs() > RATIO_OFF) {
+                owned.open = None;
+            }
+            let steps = undo(owned);
             if !steps.is_empty() {
                 self.counts.undone += 1;
             }
             for a in steps {
-                if let Act::Ratio(r) = a {
-                    self.returned.push((handle, r, Instant::now()));
-                }
                 // Not through `act`: giving up from here would recurse.
                 match a {
-                    Act::Lock(on) => call(m, SET_DOOR_FLAG, "SET_DOOR_FLAG", &Args::new().u64(handle).u64(self.flag() as u64).bool(on)),
+                    Act::Lock(on) => call(m, SET_DOOR_FLAG, "SET_DOOR_FLAG", &Args::new().u64(handle).u64(c.flag as u64).bool(on)),
                     Act::Ratio(r) => call(m, SET_DOOR_OPEN_RATIO, "SET_DOOR_OPEN_RATIO", &Args::new().u64(handle).float(r).int(0).bool(true)),
                 };
             }
         }
-        dlog!(Debug, "doors", "let go of the host's door {:016x} at {}: {why}", c.want.model, crate::debug::a3(c.want.pos));
     }
 
     fn release_all(&mut self, m: &Mod, why: &str) {
@@ -1230,31 +1423,22 @@ impl Doors {
         let n = self.mine.len();
         let keys: Vec<Key> = self.mine.keys().copied().collect();
         for k in keys {
-            self.release(m, k, why);
+            self.release(m, k);
         }
         dlog!(Info, "doors", "gave {n} doors back to the map: {why}");
     }
 }
 
-/// Whether the guest's own object for `d` is there now.
-fn stands(m: &Mod, d: &Door) -> bool {
-    world::closest_object(m, v3(d.pos), MATCH_RADIUS, d.model).is_some()
+fn matches_entity(m: &Mod, g: Guid, d: &Door) -> bool {
+    world::exists(m, g) && world::model_of(m, g) == Some(d.model)
+        && call(m, n::IS_ENTITY_AN_OBJECT, "IS_ENTITY_AN_OBJECT", &Args::new().guid(g)).is_some_and(Result4::bool)
+        && world::coords(m, g).is_some_and(|p| dist3(arr(p), d.pos) <= 0.45)
+        && crate::crowd::mission_entity(m, g) == Some(false)
 }
 
-fn state_words(d: &Door) -> String {
-    match (d.state & door::LOCKED != 0, d.state & door::OPEN != 0) {
-        (true, true) => format!("locked open ({:.2})", d.open),
-        (true, false) => "locked shut".into(),
-        (false, true) => format!("held open ({:.2})", d.open),
-        (false, false) => "shut".into(),
-    }
-}
-
-fn describe_round(round: &[Door]) -> String {
-    if round.is_empty() {
-        return "all as the map has them".into();
-    }
-    round.iter().map(|d| format!("{:016x} at {} {}", d.model, crate::debug::a3(d.pos), state_words(d))).collect::<Vec<_>>().join("; ")
+fn read_flag(m: &Mod, h: u64, flag: i32) -> Option<bool> {
+    call(m, GET_DOOR_FLAG, "GET_DOOR_FLAG", &Args::new().u64(h).u64(flag as u64))
+        .and_then(|r| sane_bool(r.0[0]))
 }
 
 impl Feature for Doors {
@@ -1263,12 +1447,15 @@ impl Feature for Doors {
     }
 
     fn step(&mut self, m: &Mod, f: &Frame) -> Option<(String, bool)> {
+        if self.mine.values().any(|c| c.flag != self.flag()) {
+            self.release_all(m, "flag changed");
+            self.book.clear();
+        }
         if !self.active() {
-            if !f.hosting {
-                let _ = f.session.take_doors();
-            }
+            self.deferred.clear();
+            let _ = f.session.take_doors();
             self.release_all(m, "doors are off");
-            if !self.known.is_empty() || self.listing.is_some() {
+            if !self.known.is_empty() || self.listing.is_some() || !self.owned.is_empty() || !self.unlocked.is_empty() {
                 self.forget_host(m);
             }
             self.book.clear();
@@ -1277,19 +1464,23 @@ impl Feature for Doors {
         if f.hosting {
             self.release_all(m, "hosting now");
             self.book.clear();
-            self.host_step(m, f);
+            if f.effects && !f.local_scene { self.host_step(m, f); }
+            else { self.drop_listing(m); let _ = f.session.take_doors(); }
         } else {
-            if !self.known.is_empty() || self.listing.is_some() {
+            self.deferred.clear();
+            if !self.known.is_empty() || self.listing.is_some() || !self.owned.is_empty() || !self.unlocked.is_empty() {
                 self.forget_host(m);
             }
-            self.guest_step(m, f);
+            if f.effects && !f.local_scene { self.guest_step(m, f); }
+            else { let _ = f.session.take_doors(); }
         }
         None
     }
 
     fn idle(&mut self, m: &Mod, _me: Option<Guid>) {
+        self.deferred.clear();
         self.release_all(m, "not connected");
-        if !self.known.is_empty() || self.listing.is_some() {
+        if !self.known.is_empty() || self.listing.is_some() || !self.owned.is_empty() || !self.unlocked.is_empty() {
             self.forget_host(m);
         }
         self.book.clear();
@@ -1395,7 +1586,34 @@ mod tests {
     }
 
     fn host(locked: bool, ratio: f32, open_since: Option<Instant>) -> HostDoor {
-        HostDoor { handle: 7, entity: Guid::NONE, seen: Instant::now(), model: 5, pos: [1.0, 2.0, 3.0], ratio, locked, open_since }
+        HostDoor { handle: 7, entity: Guid::NONE, seen: Instant::now(), model: 5, pos: [1.0, 2.0, 3.0], ratio, locked, open_since, unlock: false, pending_unlock: false }
+    }
+
+    #[test]
+    fn unlock_survives_a_brief_swing_and_relock_wins() {
+        let now = Instant::now();
+        let mut d = host(true, 0.7, Some(now));
+        assert!(!d.observe_lock(Some(false)));
+        assert!(!d.observe_lock(None));
+        assert!(!d.observe_lock(Some(false)));
+        d.ratio = 0.;
+        assert!(d.observe_lock(Some(false)));
+        let w = wire_state(&d, now).unwrap();
+        assert_eq!(w.state, 0);
+        assert_eq!(acts(&w, Applied::read(true, 0.), None, None), vec![Act::Lock(false)]);
+        d.observe_lock(Some(true));
+        assert_eq!(wire_state(&d, now).unwrap().state, door::LOCKED);
+    }
+
+    #[test]
+    fn proposals_require_exact_current_locked_entry_and_proximity() {
+        let sent = [a_door(7, 1., door::LOCKED, 0.)];
+        let d = a_door(7, 1., 0, 0.);
+        assert!(requested(4, 4, &d, &sent, d.pos));
+        assert!(!requested(3, 4, &d, &sent, d.pos));
+        assert!(!requested(4, 4, &d, &sent, [9.; 3]));
+        assert!(!requested(4, 4, &a_door(7, 1.1, 0, 0.), &sent, d.pos));
+        assert!(!requested(4, 4, &d, std::slice::from_ref(&d), d.pos));
     }
 
     #[test]
@@ -1599,6 +1817,21 @@ mod tests {
         assert!(next_items(&mut empty, 64).is_empty() && empty[0].done(), "an empty set is done at once");
         let full = 2 * MAX_LISTED as usize;
         assert!(full.div_ceil(LISTED_PER_FRAME) <= 32, "two full sets well within a second at 60 fps");
+    }
+
+    #[test]
+    fn deferred_probes_rotate_across_dense_lists() {
+        let mut cursor = 0;
+        let mut seen = HashSet::new();
+        let all: Vec<_> = (0..123).collect();
+        for _ in 0..3 {
+            let batch = queue_candidates(&all, &mut cursor);
+            assert_eq!(batch.len(), 48);
+            assert_eq!(batch.chunks(PROBES_PER_FRAME).count(), 12);
+            seen.extend(batch);
+        }
+        assert_eq!(seen.len(), all.len());
+        assert!(queue_candidates::<u8>(&[], &mut cursor).is_empty());
     }
 
     #[test]

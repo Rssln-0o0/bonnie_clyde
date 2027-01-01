@@ -586,6 +586,9 @@ struct Counts {
     rounds: u64,
     sent: u64,
     impacts_taken: u64,
+    ped_hits: u64,
+    ped_deaths: u64,
+    reactions: u64,
     spawned: u64,
     spawn_failures: u64,
     removed: u64,
@@ -770,6 +773,16 @@ impl Crowd {
     /// On the host: whether its street is offered (`WorldState::crowd`).
     pub(crate) fn cleanup_pending(&self) -> bool {
         !self.orphans.is_empty() || self.thinned || !self.copies.is_empty() || !self.host.tracked.is_empty()
+    }
+
+    pub(crate) fn outcomes(&self) -> (u64, u64, u64) {
+        (self.counts.ped_hits, self.counts.ped_deaths, self.counts.reactions)
+    }
+
+    pub(crate) fn encounters(&self) -> String {
+        let c = &self.counts;
+        format!("ped_hit_events={}\nped_death_transitions={}\nped_threat_transitions={}\nped_tasks_given={}\n",
+            c.ped_hits, c.ped_deaths, c.reactions, c.tasks_given)
     }
 
     pub fn sharing(&self) -> bool {

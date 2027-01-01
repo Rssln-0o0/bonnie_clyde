@@ -1,4 +1,4 @@
-# Bonnie & Clyde v0.4.0 | Universal candidate
+# Bonnie & Clyde v0.4.5 | Universal candidate
 
 One Windows x64 DLL. This is a public release candidate for offline story-mode free roam with a trusted partner. Back up saves and mod settings, close the game and keep your working build outside the mods directory. A crash can affect persistent state. Never load two copies of B&C, W0, Wanted Together or SixM together.
 
@@ -17,7 +17,7 @@ Existing key settings override defaults. Before switching, move the previous plu
 
 Back up your plugin and data separately. Keep the existing data folder when updating the same loader. For a different loader start once, exit and locate its new data folder. If the locations differ you may copy your own settings.txt and extras.txt after backing up the destination. Keep settings private. Check for saved keys, codes and recent addresses. To roll back, close the game and restore the earlier plugin and matching settings together.
 
-Compare both menus. RC2 displays v0.4.0-rc.2 and Protocol 11 side by side. Use the same ZIP, even when the protocol matches. v0.3.0 uses protocol 10 and cannot join. See docs/install.md and docs/guide.md inside this archive for step-by-step help.
+Compare both menus. RC1 displays v0.4.5-rc.1 and Protocol 11 side by side. Use the same ZIP, even when the protocol matches. v0.3.0 uses protocol 10 and cannot join. See docs/install.md and docs/guide.md inside this archive for step-by-step help.
 
 ## First test
 
@@ -32,4 +32,4 @@ Compare both menus. RC2 displays v0.4.0-rc.2 and Protocol 11 side by side. Use t
 
 Close the game. Remove the test DLL or its ASI copy. Restore your previous plugin and the backup of settings if needed. Never replace a save as part of plugin rollback.
 
-Bonnie & Clyde builds on Wanted Together by TalonEye and contributors. See ATTRIBUTION.md, UPSTREAM.md and the included licenses. Keep this test build private. Provide matching source and notices with any future public distribution.
+Bonnie & Clyde builds on Wanted Together by TalonEye and contributors. See ATTRIBUTION.md, UPSTREAM.md and the included licenses. The release includes matching source. Retain the license notices when redistributing.

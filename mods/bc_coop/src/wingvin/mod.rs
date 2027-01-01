@@ -7,7 +7,7 @@ mod registry;
 #[cfg(test)]
 mod tests;
 use crate::{Menu, Typing, coop, debug, runtime};
-pub(crate) use draw::{label, partner_tag, set_interface};
+pub(crate) use draw::{label, partner_tag, ride_hint, set_interface};
 pub(crate) use gate::{can_delete, can_spawn, seat_free};
 pub(crate) use gate::{diagnostics, preflight, supported};
 use larp_mod_api::{Guid, Mod, Vector3};

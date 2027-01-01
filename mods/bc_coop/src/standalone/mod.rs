@@ -259,6 +259,7 @@ extern "C" fn native_exists(hash: u64) -> bool {
 }
 
 extern "C" fn invoke(hash: u64, args: *const u64, count: u32, result: *mut u64) -> bool {
+    let _timing = crate::pacing::probe(false);
     if count as usize > run::MAX_ARGS || (args.is_null() && count > 0) {
         return false;
     }
@@ -453,6 +454,22 @@ pub fn label(text: &str, x: f32, y: f32, scale: f32, rgba: u32) -> bool {
 use crate::settings::Interface;
 static UI: Mutex<Interface> = Mutex::new(Interface::DEFAULT);
 static HEALTH: Mutex<Option<Card>> = Mutex::new(None);
+static RIDE_HINT: Mutex<Option<Card>> = Mutex::new(None);
+
+pub(crate) fn ride_hint(hint: crate::hud::Hint) {
+    let z = hint.scale;
+    let (w,h) = (hint.width, 0.034 * z);
+    let rect = |x: f32, color| panels::Op::Poly(vec![0.,0.,x,0.,x,h,0.,h], color);
+    *lock(&RIDE_HINT) = Some(Card {
+        key: 4,
+        at: [0.5 - w * 0.5, 0.82 - 0.006 * z],
+        look: Look::Drawing {
+            size: [w,h],
+            ops: vec![rect(w, hint.bg), rect(0.002 * z, hint.accent),
+                panels::Op::Text(hint.text, w * 0.5, 0.006 * z, panels::TEXT_H * z, hint.accent, 1)],
+        },
+    });
+}
 pub fn set_interface(settings: Interface) {
     *lock(&UI) = settings;
 }
@@ -550,6 +567,7 @@ fn cards() -> Vec<Card> {
         })
         .collect();
     let panels = lock(&PANELS);
+    if let Some(hint) = lock(&RIDE_HINT).take() { out.push(hint); }
     if let Some(bar) = lock(&HEALTH).take() {
         out.push(bar);
     }

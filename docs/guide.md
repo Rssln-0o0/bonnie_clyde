@@ -2,7 +2,7 @@
 
 [Install or upgrade](install.md) · [Connection fixes](#connection-troubleshooting) · [Resync](#recover-sync-without-leaving) · [Feedback](#report-a-problem)
 
-**One person hosts. The other joins.** Start with the same ZIP. RC2 shows the version and protocol together in the menu footer. A matching protocol alone does not guarantee identical builds. v0.3.0 uses protocol 10 and v0.4.0 uses protocol 11. Update both PCs together.
+**One person hosts. The other joins.** Start with the same ZIP. RC1 shows the version and protocol together in the menu footer. A matching protocol alone does not guarantee identical builds. v0.3.0 uses protocol 10 and v0.4.5 uses protocol 11. Update both PCs together.
 
 ## First game
 

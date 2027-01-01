@@ -237,13 +237,127 @@ fn angle_between(a: f32, b: f32) -> f32 {
     d.min(360.0 - d)
 }
 
+const FOOT_FRESH: Duration = Duration::from_millis(350);
+const MAX_DRIFT: f32 = 8.5;
+
+#[derive(Default)]
+struct Pursuit {
+    last: Option<(u32, Instant)>,
+    anchor: Option<(Instant, Vector3, Vector3, Vector3)>,
+    pace: u8,
+    beyond: Option<Instant>,
+    correction: Option<Instant>,
+}
+
+impl Pursuit {
+    fn corrected(&mut self, now: Instant, totals: &mut Counts) {
+        // Keep the sample clock across corrections. Count only active playback.
+        if self.last.is_some() {
+            totals.foot_corrections += 1;
+            if self.correction.is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_secs(5)) {
+                totals.foot_repeats += 1;
+            }
+            self.correction = Some(now);
+        }
+        self.anchor = None;
+        self.pace = 0;
+        self.beyond = None;
+    }
+
+    // Infer an unobstructed run from actual forward travel. Re-rendering
+    // the same packet cannot prove progress or extend the grace period.
+    fn observe(&mut self, now: Instant, at: Vector3, s: &PlayerState,
+        sample: Option<(&PlayerState, u32)>, totals: &mut Counts) -> u8 {
+        let Some((raw, seq)) = sample else {
+            *self = Self::default();
+            return 0;
+        };
+        let target = v3(s.pos);
+        let gap = world::flat_distance(at, target);
+        let raw_gap = world::flat_distance(at, v3(raw.pos));
+        let fresh = self.last.is_none_or(|(prev, _)| seq != prev);
+        if fresh {
+            if let Some((_, when)) = self.last {
+                let elapsed = now.saturating_duration_since(when);
+                if elapsed <= FOOT_FRESH {
+                    totals.foot_active += elapsed;
+                } else {
+                    *self = Self::default();
+                }
+            }
+            self.last = Some((seq, now));
+            totals.foot_samples += 1;
+            totals.foot_raw_over += u64::from(raw_gap > SNAP_M);
+            totals.foot_render_over += u64::from(gap > SNAP_M);
+        }
+        let speed = s.vel[0].hypot(s.vel[1]);
+        let forward = |v: Vector3| (v.x * s.vel[0] + v.y * s.vel[1]) / speed.max(MOVING_MPS);
+        let ordinary = |p: &PlayerState| !p.dead && !p.scene && p.vehicle.is_none()
+            && !p.has(flags::AIMING | flags::SHOOTING | flags::RELOADING | flags::MELEE
+                | flags::CLIMBING | flags::JUMPING | flags::FALLING | flags::RAGDOLL
+                | flags::SWIMMING | flags::DIVING | flags::DOWNED | flags::SPECTATING);
+        if !ordinary(raw) || !ordinary(s) || speed <= MOVING_MPS
+            || forward(v3(raw.vel)) <= MOVING_MPS || (target.z - at.z).abs() > 1.25
+            || gap.max(raw_gap) > MAX_DRIFT || world::flat_distance(v3(raw.pos), target) > 2.0
+            || forward(Vector3::new(target.x - at.x, target.y - at.y, 0.)) < gap * 0.85 {
+            self.anchor = None;
+            self.pace = 0;
+            self.beyond = None;
+            return 0;
+        }
+        if gap > SNAP_M {
+            if now.saturating_duration_since(*self.beyond.get_or_insert(now)) >= Duration::from_millis(900) {
+                self.pace = 0;
+                return 0;
+            }
+        } else if gap < 5.5 {
+            self.beyond = None;
+        }
+        if gap < 1.5 { self.pace = 0; }
+        if !fresh { return self.pace; }
+        let next = (now, at, v3(raw.pos), v3(s.vel));
+        let Some((when, was, src, vel)) = self.anchor else {
+            self.anchor = Some(next);
+            return 0;
+        };
+        let dt = now.saturating_duration_since(when).as_secs_f32();
+        let travel = |a: Vector3, b: Vector3| forward(Vector3::new(b.x-a.x, b.y-a.y, 0.));
+        if dt > 0.4 || forward(vel) < 0.85 * vel.x.hypot(vel.y)
+            || world::flat_distance(src, v3(raw.pos)) > 1.0 + dt * 12.0 {
+            self.anchor = Some(next);
+            self.pace = 0;
+        } else if dt >= 0.12 {
+            self.anchor = Some(next);
+            let progress = travel(was, at);
+            totals.foot_progress_m += progress.max(0.);
+            let previous = self.pace;
+            self.pace = if progress < dt * 0.5 || travel(src, v3(raw.pos)) < dt * 0.35 {
+                0
+            } else if gap >= 4.5 || (gap >= 3.5 && previous == 3) {
+                3
+            } else if gap >= 2.5 || (gap >= 1.5 && previous > 0) {
+                2
+            } else {
+                0
+            };
+            totals.foot_catchups += u64::from(previous == 0 && self.pace > 0);
+        }
+        self.pace
+    }
+}
+
 /// Decides the on-foot order from where the stand-in is and the player's
 /// latest state. Pure, so it is tested without the game.
 pub fn foot_order(ped_at: Vector3, ped_heading: f32, s: &PlayerState) -> Order {
+    paced_order(ped_at, ped_heading, s, 0)
+}
+
+fn paced_order(ped_at: Vector3, ped_heading: f32, s: &PlayerState, pace: u8) -> Order {
     let at = v3(s.pos);
     let vel = v3(s.vel);
     let flat_speed = (vel.x * vel.x + vel.y * vel.y).sqrt();
-    if world::flat_distance(ped_at, at) > SNAP_M || (ped_at.z - at.z).abs() > SNAP_Z_M {
+    let limit = if pace > 0 { MAX_DRIFT } else { SNAP_M };
+    if world::flat_distance(ped_at, at) > limit || (ped_at.z - at.z).abs() > SNAP_Z_M {
         return Order::Snap { at, heading: s.heading };
     }
     let moving = flat_speed > MOVING_MPS;
@@ -262,7 +376,9 @@ pub fn foot_order(ped_at: Vector3, ped_heading: f32, s: &PlayerState) -> Order {
         return Order::Aim { to, at: v3(aim), speed };
     }
     if moving {
-        return Order::Go { to: ahead, speed: gait_of(s, flat_speed), heading: None };
+        // Native gait 3 is already a sprint. Never inject velocity into a ped.
+        let speed = gait_of(s, flat_speed).max(f32::from(pace));
+        return Order::Go { to: ahead, speed, heading: None };
     }
     if world::flat_distance(ped_at, at) > ARRIVE_M {
         let speed = if world::flat_distance(ped_at, at) > 3.0 { 2.0 } else { 1.0 };
@@ -457,6 +573,16 @@ pub struct Counts {
     pub car_spawn_failures: u64,
     pub vanished: u64,
     pub snaps: u64,
+    pub foot_active: Duration,
+    pub foot_corrections: u64,
+    pub foot_repeats: u64,
+    pub foot_catchups: u64,
+    pub foot_raw_over: u64,
+    pub foot_render_over: u64,
+    pub foot_samples: u64,
+    pub foot_progress_m: f32,
+    pub unstable_holds: u64,
+    pub roll_angles: u64,
     pub car_snaps: u64,
     pub orders: u64,
     pub seat_tries: u64,
@@ -613,6 +739,7 @@ pub struct Partner {
     /// Their previous flags, for the moment a jump or climb starts.
     prev_flags: u16,
     motion: FootMotion,
+    pursuit: Pursuit,
     /// No go-to orders until then (mid-jump).
     airborne_until: Option<Instant>,
     /// The weapon in the stand-in's hand, and the one being put there.
@@ -639,6 +766,9 @@ pub struct Partner {
     pub npc_hit: Option<(u16, i32)>,
     original_group: Option<u32>,
     /// The copy's details, as last set, and when.
+    stability: Stability,
+    exclusive: Option<(Guid, Guid)>,
+    pub(crate) approved_driver: Option<Guid>,
     looks: Option<(Looks, Instant)>,
     /// They sit in this player's own car.
     riding_mine: bool,
@@ -658,6 +788,36 @@ pub struct Partner {
     /// `companion.rs`): the stand-in is hidden and given no orders.
     pub stand_aside: bool,
     pub counts: Counts,
+}
+
+#[derive(Default)]
+struct Stability {
+    key: Option<(Guid, u32)>,
+    recovering: bool,
+    last: Option<u32>,
+    stable: u8,
+}
+
+impl Stability {
+    fn observe(&mut self, key: (Guid, u32), seq: Option<u32>, local_ok: bool, rot: [f32; 3]) -> bool {
+        if self.key != Some(key) {
+            *self = Self { key: Some(key), ..Self::default() };
+        }
+        let limit = if self.recovering { 35.0 } else { 55.0 };
+        if !local_ok || !rot.iter().all(|n| n.is_finite())
+            || rot[0].abs() >= limit || rot[1].abs() >= limit {
+            self.recovering = true;
+            self.stable = 0;
+            self.last = seq;
+            return false;
+        }
+        if self.recovering && seq.is_some() && self.last != seq {
+            self.last = seq;
+            self.stable += 1;
+            self.recovering = self.stable < 3;
+        }
+        !self.recovering
+    }
 }
 
 impl Default for Partner {
@@ -689,6 +849,7 @@ impl Default for Partner {
             driving_on: None,
             prev_flags: 0,
             motion: FootMotion::default(),
+            pursuit: Pursuit::default(),
             airborne_until: None,
             weapon_shown: 0,
             equipping: None,
@@ -703,6 +864,9 @@ impl Default for Partner {
             hits: Vec::new(),
             npc_hit: None,
             original_group: None,
+            stability: Stability::default(),
+            exclusive: None,
+            approved_driver: None,
             looks: None,
             riding_mine: false,
             driving_mine: false,
@@ -861,6 +1025,10 @@ impl Partner {
 
     fn forget_car(&mut self) {
         self.car = Slot::Empty;
+        self.copy_instance = 0;
+        self.exclusive = None;
+        self.approved_driver = None;
+        self.stability = Stability::default();
         self.before_cars.clear();
         self.plate_window = Default::default();
         self.parked = false;
@@ -877,7 +1045,8 @@ impl Partner {
             let occupied = me.is_none() || me.and_then(|p| world::vehicle_of(m, p)) == Some(car)
                 || !world::vacant_except(m, car, replica);
             if let Some(ped) = replica { ped_out(m, ped, car); }
-            if occupied {
+            if self.car.verified(m) != Some(car) { self.forget_car(); return; }
+            if occupied || !world::vacant_except(m, car, replica) {
                 world::set_exclusive_driver(m, car, Guid::NONE);
                 world::set_invincible(m, car, false);
                 if self.held { world::freeze(m, car, false); }
@@ -899,7 +1068,16 @@ impl Partner {
         self.ped.guid()
     }
 
-    /// Identity of the current replica on the sending peer.
+    pub(crate) fn protected_ride(&self) -> Option<u32> {
+        let pair = (self.car.guid()?, self.ped.guid()?);
+        (self.exclusive == Some(pair) && !self.parked && !self.stability.recovering
+            && self.approved_driver.is_none()).then_some(self.copy_instance)
+    }
+
+    pub(crate) fn unauthorized_driver(&self, car: Option<Guid>, approved: Option<Guid>) -> bool {
+        !self.parked && car.is_some() && car == self.car.guid() && approved != car
+    }
+
     pub fn copy_instance(&self) -> Option<u32> {
         self.car.guid().map(|_| self.copy_instance)
     }
@@ -910,11 +1088,19 @@ impl Partner {
 
     /// One frame: brings the stand-in in line with `state`.
     #[allow(clippy::too_many_arguments)]
-    pub fn step(&mut self, m: &Mod, me: Option<Guid>, state: Option<&PlayerState>, age: Option<Duration>, role: Option<Role>, local_scene: bool, rules: Rules, crowd: Option<&crate::crowd::Crowd>) {
-        let (Some(s), Some(age)) = (state, age) else { return };
+    pub fn step(&mut self, m: &Mod, me: Option<Guid>, state: Option<&PlayerState>, view: &coop_net::PartnerView, role: Option<Role>, local_scene: bool, rules: Rules, crowd: Option<&crate::crowd::Crowd>) {
+        let (Some(s), Some(age)) = (state, view.state_age) else {
+            self.pursuit = Pursuit::default();
+            return;
+        };
+        if view.stream_resumed || local_scene || self.held || self.stand_aside || s.scene
+            || s.dead || s.vehicle.is_some() || age > FOOT_FRESH {
+            self.pursuit = Pursuit::default();
+            self.motion = FootMotion::default();
+        }
         // Both replica paths receive one presentation pose from Transit.
         let mut ahead = s.clone();
-        self.motion.filter(&mut ahead, Instant::now(), local_scene || self.held || age > STALE);
+        self.motion.filter(&mut ahead, Instant::now(), local_scene || self.held || self.stand_aside || age > FOOT_FRESH);
         let s = &ahead;
         if self.held {
             // A loading screen can invalidate handles while replication is on hold.
@@ -974,7 +1160,16 @@ impl Partner {
                 dlog!(Info, "partner", "states arriving again: the stand-in follows");
             }
         }
-        if stale {
+        if stale { return; }
+        if age > Duration::from_millis(350) && s.vehicle.as_ref().is_some_and(|v| v.seat == -1) {
+            // No new seat, task or transform decisions from a stale driver.
+            let car = self.car.guid().or(self.ride_car.filter(|_| self.driving_mine));
+            if let Some(car) = car.filter(|g| world::upright(m, *g)
+                && world::ped_in_seat(m, *g, -1) == Some(ped)) {
+                world::set_velocity(m, car, Vector3::new(0.,0.,0.));
+            }
+            self.boarding = None;
+            self.driving_on = None;
             return;
         }
         match &s.vehicle {
@@ -1005,6 +1200,14 @@ impl Partner {
                     }
                     self.last_order = None;
                 }
+                // Preserve a passenger's exact replica across a brief exit/re-entry.
+                // Never zero its velocity just because a seat sample disappeared.
+                if s.parked.is_none() && !self.parked
+                    && let Some(car) = self.car.guid()
+                    && me.and_then(|p| world::vehicle_of(m, p)) == Some(car)
+                    && world::ped_in_seat(m, car, -1) == Some(ped)
+                    && self.left_at.is_some_and(|at| at.elapsed() < Duration::from_millis(650))
+                { return; }
                 if s.parked == Some(self.copy_instance) && let Some(car) = self.car.guid() {
                     if !self.parked {
                         ped_out(m, ped, car);
@@ -1013,6 +1216,7 @@ impl Partner {
                         world::set_engine(m, car, false);
                         self.last_order = None;
                         self.driving_on = None;
+                        self.exclusive = None;
                         self.parked = true;
                     }
                     if me.is_some() && world::ped_in_seat(m, car, -1) == me {
@@ -1023,7 +1227,7 @@ impl Partner {
                     self.parked = false;
                     self.drop_car(m, me, ped);
                 }
-                self.walk(m, ped, s);
+                self.walk(m, ped, s, view);
             }
         }
         self.prev_flags = s.flags;
@@ -1059,10 +1263,14 @@ impl Partner {
     /// [`step`]: Partner::step
     /// [`remove`]: Partner::remove
     pub fn hold(&mut self, m: &Mod) {
+        self.motion = FootMotion::default();
+        self.pursuit = Pursuit::default();
         if self.held {
             return;
         }
         self.held = true;
+        self.exclusive = None;
+        self.driving_on = None;
         self.boarding = None;
         self.counts.holds += 1;
         self.equipping = None;
@@ -1080,7 +1288,7 @@ impl Partner {
                 world::stop(m, ped);
                 world::freeze(m, ped, true);
             }
-            if let (Some(car), true) = (in_mine, self.driving_mine) {
+            if let (Some(car), true) = (in_mine, self.driving_mine) && world::upright(m, car) {
                 world::halt(m, car, 8.0, 5);
             }
             dlog!(
@@ -1096,7 +1304,8 @@ impl Partner {
         } else {
             dlog!(Info, "partner", "the link dropped: there is no stand-in to hold (ped {})", self.ped.describe());
         }
-        if let Slot::Have { guid: car, .. } = self.car {
+        if let Slot::Have { guid: car, .. } = self.car
+            && world::upright(m, car) {
             world::set_velocity(m, car, Vector3::new(0.0, 0.0, 0.0));
             world::freeze(m, car, true);
             world::set_invincible(m, car, true);
@@ -1149,6 +1358,11 @@ impl Partner {
         let my_car = me.and_then(|p| world::vehicle_of(m, p));
         let my_seat = me.zip(my_car).and_then(|(p, c)| world::seat_of(m, p, c));
         if adopts_copy(Some(car), my_car, my_seat) {
+            if self.unauthorized_driver(Some(car), self.approved_driver) {
+                // Never freeze a locally controlled vehicle during a link hold.
+                world::freeze(m, car, false);
+                return;
+            }
             world::freeze(m, car, false);
             self.adopt(m, car);
         }
@@ -1301,6 +1515,7 @@ impl Partner {
         self.airborne_until = None;
         self.prev_flags = 0;
         self.motion = FootMotion::default();
+        self.pursuit = Pursuit::default();
         self.last_kneel = None;
     }
 
@@ -1677,14 +1892,17 @@ impl Partner {
         }
     }
 
-    fn walk(&mut self, m: &Mod, ped: Guid, s: &PlayerState) {
+    fn walk(&mut self, m: &Mod, ped: Guid, s: &PlayerState, view: &coop_net::PartnerView) {
         let (Some(at), Some(heading)) = (world::coords(m, ped), world::heading(m, ped)) else {
             dlog!(Debug, "partner", "could not read the stand-in's position or heading");
             return;
         };
         crate::moves::log_changes(self.prev_flags, s.flags);
+        let now = Instant::now();
+        let pace = self.pursuit.observe(now, at, s, view.state.as_ref().zip(view.state_seq)
+            .filter(|_| view.state_age.is_some_and(|age| age <= FOOT_FRESH)), &mut self.counts);
         // In the water a go-to cannot follow them down: see moves.rs.
-        let order = crate::moves::water_order(at, s).unwrap_or_else(|| settle(self.last_order.map(|(_, o)| o), foot_order(at, heading, s), s));
+        let order = crate::moves::water_order(at, s).unwrap_or_else(|| settle(self.last_order.map(|(_, o)| o), paced_order(at, heading, s, pace), s));
         // Down: kneel where they are.
         if s.has(flags::DOWNED) {
             self.reload = Reload::default();
@@ -1767,6 +1985,7 @@ impl Partner {
         match order {
             Order::Snap { at: to, heading } => {
                 self.counts.snaps += 1;
+                self.pursuit.corrected(now, &mut self.counts);
                 dlog!(Debug, "partner", "snap: the stand-in was {:.2} m away ({:.2} m up/down); placed at {}", world::flat_distance(at, to), at.z - to.z, debug::v(to));
                 world::stop(m, ped);
                 world::place(m, ped, to, heading);
@@ -1810,6 +2029,8 @@ impl Partner {
         // player's car now (they, once their state says they sit beside,
         // ride in it like in any car of this player's).
         if let Some(copy) = self.car.guid().filter(|_| adopts_copy(self.car.guid(), my_car, my_seat)) {
+            // Never treat automatic seat shuffling as consent to a swap.
+            if self.unauthorized_driver(Some(copy), self.approved_driver) { return; }
             self.adopt(m, copy);
         }
         // The car of this player's they may sit in: the one this player is
@@ -1828,6 +2049,8 @@ impl Partner {
             dlog!(Info, "partner", "only one of you at the wheel again after {:.1} s ({shared:?})", since.elapsed().as_secs_f32());
         }
         if let Some(car) = ride {
+            if matches!(shared, Shared::Drive | Shared::Ride | Shared::BothAtWheel)
+                && !self.safe_motion(m, car, ped, v) { return; }
             match shared {
                 Shared::Ride | Shared::Drive => {
                     if self.boarding_wait(m, ped, car, v) { return; }
@@ -1868,6 +2091,10 @@ impl Partner {
             self.ride_car = None;
             dlog!(Info, "partner", "they are no longer in your car ({:.1} m apart at {speed:.0} m/s)", mine.map_or(-1.0, |(_, c)| world::flat_distance(c, at)));
         }
+        // A pending entry can be cancelled or switch seats. Do not create a
+        // competing copy of a still-ambient car until the sender is aboard.
+        if v.entering && !matches!(self.car, Slot::Have { model, .. }
+            if !changed_car(model, self.copy_instance, v)) { return; }
         match self.car {
             Slot::Have { model, guid } if changed_car(model, self.copy_instance, v) => {
                 dlog!(Info, "partner", "they changed vehicle ({model:016x} -> {:016x}): replacing the copy {guid}", v.model);
@@ -1944,6 +2171,7 @@ impl Partner {
                 }
             }
         };
+        if !self.safe_motion(m, car, ped, v) { return; }
         if self.plate_window.active() && !v.entering && v.seat == -1
             && self.copy_instance == v.instance && v.instance != 0 && my_car != Some(car)
             && let Some(text) = &v.plate
@@ -1954,26 +2182,49 @@ impl Partner {
         if self.boarding_wait(m, ped, car, v) { return; }
         let seated = self.seat(m, ped, car, v.seat);
         if v.seat == -1 {
-            if seated && self.looks.is_none() {
+            if !seated { self.exclusive = None; }
+            if seated && self.exclusive != Some((car, ped)) && self.approved_driver != Some(car) {
                 // Getting in beside their stand-in puts you in a passenger
                 // seat rather than pulling it out.
-                world::set_exclusive_driver(m, car, ped);
+                if world::set_exclusive_driver(m, car, ped) {
+                    self.exclusive = Some((car, ped));
+                }
             }
             self.car_looks(m, car, v);
         }
         if self.has_brain && v.seat == -1 && seated {
             let speed = (v.vel[0] * v.vel[0] + v.vel[1] * v.vel[1]).sqrt();
-            if self.driving_on != Some(car) {
+            if speed < 0.5 {
+                if self.driving_on.take().is_some() { world::cruise_speed(m, ped, 0.); }
+            } else if self.driving_on != Some(car) {
                 self.driving_on = Some(car);
                 dlog!(Debug, "partner", "the stand-in drives the copy on (TASK_VEHICLE_DRIVE_WANDER), so it does not brake");
-                world::drive_on(m, ped, car, speed.max(5.0));
+                world::drive_on(m, ped, car, speed);
             } else {
-                world::cruise_speed(m, ped, speed.max(5.0));
+                world::cruise_speed(m, ped, speed);
             }
         } else if v.seat != -1 || !seated {
             self.driving_on = None;
         }
         self.follow(m, car, v);
+    }
+
+    fn safe_motion(&mut self, m: &Mod, car: Guid, ped: Guid, v: &Vehicle) -> bool {
+        let safe = world::upright(m, car) && !world::ejected(m, ped) && world::vehicle_alive(m, car);
+        let holding = self.stability.key == Some((car, v.instance)) && self.stability.recovering;
+        if self.stability.observe((car, v.instance), self.stream.seq, safe, v.rot) { return true; }
+        if !holding {
+            self.counts.unstable_holds += 1;
+            if v.rot.iter().all(|a| a.is_finite()) && (v.rot[0].abs() >= 55. || v.rot[1].abs() >= 55.) {
+                self.counts.roll_angles += 1;
+            }
+        }
+        // Do not pull occupants out, freeze physics or restart tasks during a roll.
+        self.boarding = None;
+        self.driving_on = None;
+        self.last_seat_try = Some(Instant::now());
+        self.last_order = None;
+        false
     }
 
     /// Moves `car` (the copy of theirs, or this player's car they drive)
@@ -2107,6 +2358,7 @@ impl Partner {
             }
             self.last_seat_try = Some(Instant::now());
             self.counts.seat_tries += 1;
+            if !world::seat_empty(m, car, i32::from(seat)) { return false; }
             dlog!(Debug, "partner", "seating the stand-in: in seat {now:?}, should be {seat} (try {})", self.counts.seat_tries);
             world::stop(m, ped);
             world::put_in(m, ped, car, i32::from(seat));
@@ -2369,15 +2621,59 @@ mod tests {
     }
 
     #[test]
+    fn ride_waits_for_driver_protection_after_a_delayed_seat() {
+        let car = Guid { low: 1, high: 1 };
+        let ped = Guid { low: 2, high: 1 };
+        let mut p = Partner { car: Slot::Have { guid: car, model: 77 },
+            ped: Slot::Have { guid: ped, model: 99 }, copy_instance: 7, ..Default::default() };
+        assert_eq!(p.protected_ride(), None);
+        p.exclusive = Some((car, ped));
+        assert_eq!(p.protected_ride(), Some(7));
+        p.stability.recovering = true;
+        assert_eq!(p.protected_ride(), None);
+        p.stability.recovering = false;
+        p.forget_car();
+        assert_eq!(p.protected_ride(), None);
+    }
+
+    #[test]
+    fn approved_swap_only_applies_to_this_replica() {
+        let car = Guid { low: 1, high: 1 };
+        let other = Guid { low: 2, high: 1 };
+        let p = Partner { car: Slot::Have { guid: car, model: 77 }, ..Default::default() };
+        assert!(p.unauthorized_driver(Some(car), None));
+        assert!(p.unauthorized_driver(Some(car), Some(other)));
+        assert!(!p.unauthorized_driver(Some(other), None));
+        assert!(!p.unauthorized_driver(Some(car), Some(car)));
+    }
+
+    #[test]
+    fn rollover_waits_for_three_distinct_safe_samples() {
+        let mut state = Stability::default();
+        let key = (Guid { low: 7, high: 1 }, 9);
+        assert!(state.observe(key, Some(0), true, [24., 25., 179.]));
+        assert!(!state.observe(key, Some(1), true, [-67., 94., -35.]));
+        for seq in [Some(2), Some(2), None, Some(3)] {
+            assert!(!state.observe(key, seq, true, [0.; 3]));
+        }
+        assert!(state.observe(key, Some(4), true, [0.; 3]));
+        assert!(!state.observe(key, Some(5), false, [0.; 3]));
+        assert!(state.observe((key.0, 10), Some(6), true, [0.; 3]));
+        assert!(!state.observe(key, Some(7), true, [f32::NAN; 3]));
+    }
+
+    #[test]
     fn losing_a_car_invalidates_its_cached_identity_and_seat_state() {
         let mut p = Partner {
             car: Slot::Have { guid: Guid { low: 7, high: 1 }, model: 45 },
+            exclusive: Some((Guid::NONE, Guid::NONE)), approved_driver: Some(Guid::NONE),
             copy_instance: 19, last_seat_try: Some(Instant::now()), parked: true, plate_window: crate::car_style::PlateWindow::spawn(Instant::now()),
             ..Default::default()
         };
         assert_eq!(p.copy_instance(), Some(19));
         p.forget_car();
         assert_eq!(p.copy_instance(), None);
+        assert!(p.exclusive.is_none() && p.approved_driver.is_none());
         assert!(!p.parked && !p.plate_window.active() && p.last_seat_try.is_none());
     }
 
@@ -2498,6 +2794,94 @@ mod tests {
 
     fn standing(x: f32, y: f32, heading: f32) -> PlayerState {
         PlayerState { pos: [x, y, 0.0], heading, ..Default::default() }
+    }
+
+    fn stride(x: f32) -> PlayerState {
+        PlayerState { vel: [6., 0., 0.], flags: flags::SPRINTING, ..standing(x, 0., 0.) }
+    }
+
+    #[test]
+    fn pursuit_replays_threshold_crossing_without_placing_a_running_replica() {
+        let mut p = Pursuit::default();
+        let mut totals = Counts::default();
+        let start = Instant::now();
+        for (seq, gap) in [5.7, 5.9, 6.01, 6.13, 5.8, 4.9].into_iter().enumerate() {
+            let at = Vector3::new(seq as f32 * 0.9, 0., 0.);
+            let s = stride(at.x + gap);
+            let raw = stride(s.pos[0] - 0.3);
+            let pace = p.observe(start + Duration::from_millis(seq as u64 * 150),
+                at, &s, Some((&raw, seq as u32)), &mut totals);
+            assert!(matches!(paced_order(at, 0., &s, pace), Order::Go { speed: 3., .. }));
+        }
+        assert_eq!((totals.foot_samples, totals.foot_render_over, totals.foot_raw_over), (6, 2, 0));
+        assert_eq!(totals.foot_active, Duration::from_millis(750));
+        assert!((totals.foot_progress_m - 4.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn pursuit_requires_real_progress_and_expires_even_while_sprinting() {
+        for blocked in [false, true] {
+            let mut p = Pursuit::default();
+            let mut totals = Counts::default();
+            let start = Instant::now();
+            let end = if blocked { 2 } else { 8 };
+            for seq in 0..=end {
+                let at = Vector3::new(if blocked && seq == 2 { 0.9 } else { seq as f32 * 0.9 }, 0., 0.);
+                let s = stride(seq as f32 * 0.9 + if seq < 2 { 5.9 } else { 6.1 });
+                let now = start + Duration::from_millis(seq as u64 * 150);
+                let pace = p.observe(now, at, &s, Some((&s, seq)), &mut totals);
+                assert_eq!(matches!(paced_order(at, 0., &s, pace), Order::Snap { .. }), seq == end);
+            }
+        }
+    }
+
+    #[test]
+    fn pursuit_steps_up_and_down_without_replaying_packets() {
+        let mut p = Pursuit::default();
+        let mut totals = Counts::default();
+        let start = Instant::now();
+        for (i, (gap, expected)) in [(2.4, 0), (2.6, 2), (3.2, 2), (3.9, 2), (4.6, 3), (4.3, 3), (3.4, 2), (2.4, 2), (1.4, 0)].into_iter().enumerate() {
+            let x = [0., 0.2, 0.45, 0.70, 0.95, 1.65, 2.95, 4.35, 5.75][i];
+            let at = Vector3::new(x, 0., 0.);
+            let s = PlayerState { flags: flags::WALKING, vel: [1.6, 0., 0.], ..standing(at.x + gap, 0., 0.) };
+            let now = start + Duration::from_millis(i as u64 * 250);
+            for _ in 0..3 {
+                let pace = p.observe(now, at, &s, Some((&s, i as u32)), &mut totals);
+                assert_eq!(pace, expected);
+                assert!(matches!(paced_order(at, 0., &s, pace), Order::Go { speed, .. } if speed == expected.max(1) as f32));
+            }
+        }
+        assert_eq!((totals.foot_samples, totals.foot_catchups), (9, 1));
+    }
+
+    #[test]
+    fn pursuit_resets_for_stops_turns_teleports_aim_and_visibility_loss() {
+        let start = Instant::now();
+        for next in [standing(5., 0., 0.), PlayerState { vel: [0., 6., 0.], ..stride(6.) },
+            stride(23.), PlayerState { flags: flags::AIMING, ..stride(6.) },
+            PlayerState { scene: true, ..stride(6.) }] {
+            let mut p = Pursuit::default();
+            let mut totals = Counts::default();
+            let at = Vector3::new(0., 0., 0.);
+            p.observe(start, at, &stride(5.), Some((&stride(5.), 1)), &mut totals);
+            assert_eq!(p.observe(start + Duration::from_millis(150), Vector3::new(1., 0., 0.),
+                &stride(6.), Some((&stride(6.), 2)), &mut totals), 3);
+            assert_eq!(p.observe(start + Duration::from_millis(300), at, &next, Some((&next, 3)), &mut totals), 0);
+            assert_eq!(p.observe(start + Duration::from_millis(450), at, &stride(6.1), Some((&stride(6.1), 4)), &mut totals), 0);
+        }
+    }
+
+    #[test]
+    fn pursuit_rates_exclude_missing_updates_and_count_repeated_corrections() {
+        let mut p = Pursuit::default();
+        let mut totals = Counts::default();
+        let start = Instant::now();
+        for (seq, ms) in [0, 150, 300, 5000, 5150].into_iter().enumerate() {
+            let now = start + Duration::from_millis(ms);
+            p.observe(now, Vector3::new(0., 0., 0.), &stride(7.), Some((&stride(7.), seq as u32)), &mut totals);
+            if seq > 0 { p.corrected(now, &mut totals); }
+        }
+        assert_eq!((totals.foot_active.as_millis(), totals.foot_corrections, totals.foot_repeats), (450, 4, 2));
     }
 
     #[test]

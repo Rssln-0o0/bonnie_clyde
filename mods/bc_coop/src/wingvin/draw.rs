@@ -25,6 +25,7 @@ struct Label {
 }
 #[derive(Default, Clone)]
 struct Frame {
+    hint: Option<crate::hud::Hint>,
     panels: [Option<Arc<Panel>>; 2],
     labels: Vec<Arc<Label>>,
     menu: f32,
@@ -42,16 +43,22 @@ pub fn set_interface(prefs: Interface) {
     f.tag = prefs.tag_percent.clamp(75, 125) as f32 / 100.;
 }
 pub fn begin_frame() {
-    lock(&NEXT).labels.clear();
+    let mut f = lock(&NEXT);
+    f.hint = None;
+    f.labels.clear();
+}
+pub(crate) fn ride_hint(hint: crate::hud::Hint) {
+    lock(&NEXT).hint = Some(hint);
 }
 pub fn publish() {
     let f = lock(&NEXT);
-    let visible = !f.labels.is_empty() || f.panels.iter().any(Option::is_some);
+    let visible = f.hint.is_some() || !f.labels.is_empty() || f.panels.iter().any(Option::is_some);
     *lock(&SHOWN) = visible.then(|| f.clone());
 }
 pub fn clear() {
     let mut f = lock(&NEXT);
     f.labels.clear();
+    f.hint = None;
     f.panels = [None, None];
     *lock(&SHOWN) = None;
 }
@@ -189,6 +196,16 @@ pub fn render(s: &Overlay) {
         return;
     }
     let colors = palette(frame.theme, frame.basic);
+    if let Some(hint) = &frame.hint {
+        let rgba = |c: u32| c.to_be_bytes().map(|v| v as f32 / 255.);
+        let z = hint.scale * h / 1080.;
+        let width = (hint.width * h * 16. / 9.).min(w * 0.94);
+        let left = (w - width) * 0.5;
+        let top = 0.82 * h - 6. * z;
+        s.rect(left, top, width, 37. * z, rgba(hint.bg), 5. * z);
+        s.rect(left, top, 4. * z, 37. * z, rgba(hint.accent), 1. * z);
+        s.text(w * 0.5, 0.82 * h, &hint.text, z, rgba(hint.accent), 1);
+    }
     for l in &frame.labels {
         let z = l.scale * frame.tag * h / 1080.;
         let (x, y) = (w * l.x, h * l.y);

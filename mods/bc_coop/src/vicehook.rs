@@ -702,6 +702,7 @@ thread_local! {
 }
 
 extern "C" fn invoke(hash: u64, args: *const u64, count: u32, result: *mut u64) -> bool {
+    let _timing = crate::pacing::probe(false);
     #[cfg(test)]
     NATIVE_CALLS.with(|n| n.set(n.get() + 1));
     let Some(v) = vh() else { return false };
@@ -1043,6 +1044,16 @@ struct Tag {
 }
 
 static PARTNER_TAG: Mutex<Option<Tag>> = Mutex::new(None);
+static RIDE_HINT: Mutex<Option<crate::hud::Hint>> = Mutex::new(None);
+
+pub(crate) fn ride_hint(h: crate::hud::Hint) {
+    #[cfg(unified)]
+    {
+        if crate::runtime::wingvin() { return crate::wingvin::ride_hint(h); }
+        if crate::runtime::vodka() { return crate::standalone::ride_hint(h); }
+    }
+    *lock(&RIDE_HINT) = Some(h);
+}
 
 pub fn partner_tag(text: &str, metrics: &str, [x, y]: [f32; 2], scale: f32, health: Option<f32>, urgent: bool) {
     #[cfg(unified)]
@@ -1056,6 +1067,13 @@ pub fn partner_tag(text: &str, metrics: &str, [x, y]: [f32; 2], scale: f32, heal
 fn draw_panels(vh: &Vh) {
     let prefs = *lock(&INTERFACE);
     let shapes = vh.shapes.as_ref().filter(|_| !prefs.basic_overlay);
+    if let Some(h) = lock(&RIDE_HINT).take() {
+        let left = 0.5 - h.width * 0.5;
+        let top = 0.82 - 0.006 * h.scale;
+        (vh.draw_rect)(left, top, h.width, 0.034 * h.scale, h.bg);
+        (vh.draw_rect)(left, top, 0.002 * h.scale, 0.034 * h.scale, h.accent);
+        (vh.draw_text)(cstring(&h.text).as_ptr(), 0.5, 0.82, TEXT_H * h.scale, h.accent, 1);
+    }
     let mut tag = lock(&PARTNER_TAG).take();
     if let Some(t) = &mut tag {
         t.scale *= prefs.tag_percent as f32 / 100.;
@@ -1157,6 +1175,7 @@ mod tests {
 
     #[test]
     fn closed_menu_without_a_session_never_samples_the_game() {
+        let _guard = crate::TEST_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
         let m = larp_mod_api::Mod::new(&API, "bc_coop").unwrap();
         let settings = crate::settings::Settings::load(&m);
         let mut menu = larp_mod_api::menu::Menu::new("Bonnie & Clyde").key(settings.menu_key).width(46);
@@ -1206,6 +1225,37 @@ mod tests {
         }
         NATIVE_CALLS.with(|n| n.set(0));
         crate::tick(&m, &mut menu, &mut typing);
+        assert_eq!(NATIVE_CALLS.with(|n| n.get()), 0);
+        crate::coop().take();
+    }
+
+    #[test]
+    fn first_polled_session_records_setup_work_and_teardown_then_goes_quiet() {
+        let _guard = crate::TEST_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+        use coop_net::{Drive, Me, Session, Timing};
+        let m = larp_mod_api::Mod::new(&API, "bc_coop").unwrap();
+        let settings = crate::settings::Settings::load(&m);
+        let mut menu = larp_mod_api::menu::Menu::new("Bonnie & Clyde").key(settings.menu_key).width(46);
+        let mut typing = None;
+        let mut c = crate::new_coop(settings);
+        let me = Me { name: "test".into(), role: None, code: "test".into(), version: crate::version() };
+        let host = Session::host_on(0, me, Timing::default(), Drive::Polled).unwrap();
+        crate::start_session(&m, &mut c, host);
+        *crate::coop() = Some(c);
+        for _ in 0..12 { crate::tick(&m, &mut menu, &mut typing); }
+        {
+            let mut guard = crate::coop();
+            let c = guard.as_mut().unwrap();
+            let report = crate::report::snapshot_report(c);
+            for expected in ["native_audit_count=1", "session_setup_count=1", "net_poll_count=12",
+                "session_warmup_count=8", "active_callback_count=12", "outside_callback_count=11"] {
+                assert!(report.lines().any(|s| s == expected), "missing {expected}");
+            }
+            crate::end_session(&m, c, "test");
+            assert!(c.last_safe_report.as_ref().unwrap().contains("final_cleanup_us="));
+        }
+        NATIVE_CALLS.with(|n| n.set(0));
+        for _ in 0..300 { crate::tick(&m, &mut menu, &mut typing); }
         assert_eq!(NATIVE_CALLS.with(|n| n.get()), 0);
         crate::coop().take();
     }

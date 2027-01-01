@@ -63,6 +63,7 @@ static MOCK: Api = Api {
 };
 #[test]
 fn script_lifecycle_storage_and_idle() {
+    let _guard = crate::TEST_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unified)]
     SELECTED.store(true, std::sync::atomic::Ordering::Release);
     let dir = std::env::temp_dir().join(format!(

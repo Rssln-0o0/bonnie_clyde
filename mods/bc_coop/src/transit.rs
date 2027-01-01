@@ -17,6 +17,8 @@ pub(crate) struct Transit {
     pub interpolated: u64,
     pub underruns: u64,
     pub large_corrections: u64,
+    pub slow_windows: u64,
+    slow_seq: Option<u32>,
     last_pose: Option<(u32, [f32; 3], Option<[f32; 3]>)>,
     last_car: Option<(Instant, [f32; 3], [f32; 3])>,
 }
@@ -223,6 +225,36 @@ impl Transit {
         }
         self.samples.push_back((seq, at, sample));
     }
+    // A moving car in slow simulation can report full physics velocity
+    // while covering much less ground per wall-clock second. Compare two
+    // consecutive windows, never a single late packet or a turning chord.
+    fn travel_scale(&self) -> f32 {
+        let Some((_, end, latest)) = self.samples.back() else { return 1.; };
+        let Some(v) = latest.vehicle.as_ref().filter(|v| v.seat == -1) else { return 1.; };
+        let speed = v.vel[0].hypot(v.vel[1]);
+        if speed < 4. { return 1.; }
+        let mut next = (*end, v);
+        let mut scale = 0.0_f32;
+        let mut windows = 0;
+        for (_, at, state) in self.samples.iter().rev().skip(1) {
+            let Some(old) = state.vehicle.as_ref() else { return 1.; };
+            let dt = next.0.saturating_duration_since(*at).as_secs_f32();
+            if dt < 0.12 { continue; }
+            let prior = old.vel[0].hypot(old.vel[1]);
+            if dt > 0.27 || (prior - speed).abs() > speed * 0.2
+                || old.vel[0]*v.vel[0] + old.vel[1]*v.vel[1] < 0.9 * speed * prior {
+                return 1.;
+            }
+            let moved = (old.pos[0]-next.1.pos[0]).hypot(old.pos[1]-next.1.pos[1]);
+            scale = scale.max(moved / (dt * speed));
+            if scale >= 0.6 { return 1.; }
+            windows += 1;
+            if windows == 2 { return scale; }
+            next = (*at, old);
+        }
+        1.
+    }
+
     pub fn render(
         &mut self,
         source: &PlayerState,
@@ -325,8 +357,21 @@ impl Transit {
                 }
             }
         }
-        let mut result = partner::predicted(&pose, horizon);
+        let scale = self.travel_scale();
+        if scale < 1. {
+            if self.slow_seq != Some(seq) {
+                self.slow_seq = Some(seq);
+                self.slow_windows += 1;
+            }
+            accel = [0.; 2];
+            turn = 0.;
+        }
+        // Ease out velocity before the existing 350 ms stale pose hold.
+        let coast = if source.vehicle.as_ref().is_some_and(|v| v.seat == -1) { ((0.350 - age.as_secs_f32()) / 0.15).clamp(0., 1.) } else { 1. };
+        if coast < 1. { accel = [0.; 2]; turn *= coast; }
+        let mut result = partner::predicted(&pose, horizon * scale);
         if let Some(car) = &mut result.vehicle {
+            for value in car.vel.iter_mut().chain(result.vel.iter_mut()) { *value *= scale * coast; }
             car.rot[2] = (car.rot[2] + turn + 180.).rem_euclid(360.) - 180.;
             for (k, a) in accel.into_iter().enumerate() {
                 let adjustment = 0.5 * a * horizon * horizon;
@@ -393,6 +438,30 @@ mod tests {
             assert_eq!(still.pos, car.pos);
             assert_eq!(still.vel, [0.; 3]);
         }
+    }
+
+    #[test]
+    fn slow_drive_scales_motion_without_changing_authoritative_state() {
+        let now = Instant::now();
+        let mut t = Transit::default();
+        let mut s = PlayerState { vehicle: Some(coop_net::Vehicle {
+            vel: [20., 0., 0.], seat: -1, instance: 8, ..Default::default()
+        }), ..Default::default() };
+        for i in 0..=8 {
+            let at = now + Duration::from_millis(u64::from(i) * 50);
+            s.vehicle.as_mut().unwrap().pos[0] = i as f32 * 0.2;
+            let v = t.render(&s, i, Duration::ZERO, at, Some(100.)).vehicle.unwrap();
+            if i == 8 { assert!((v.vel[0] - 4.).abs() < 0.01); }
+        }
+        assert_eq!(s.vehicle.as_ref().unwrap().vel[0],20.);
+        for ms in [3500, 61800] {
+            let at = now + Duration::from_millis(ms);
+            let hold = t.render(&s, 8, Duration::from_millis(ms-400), at, None);
+            assert_eq!(hold.vehicle.as_ref().unwrap().vel, [0.; 3]);
+            assert_eq!(hold.vehicle.unwrap().instance, 8);
+        }
+        let v = t.render(&s, 9, Duration::ZERO, now+Duration::from_secs(62), None);
+        assert_eq!(v.vehicle.unwrap().vel[0], 20.);
     }
 
     #[test]

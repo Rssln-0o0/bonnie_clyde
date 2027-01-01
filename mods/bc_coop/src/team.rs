@@ -35,8 +35,7 @@ pub const BLEED_OUT: Duration = Duration::from_secs(45);
 /// How close (m) a partner must be to revive, or a car door to get in.
 const REVIVE_M: f32 = 2.5;
 const BOARD_M: f32 = 7.0;
-/// Boarding: the game's own get-in task; given this long before the
-/// player is put in the seat outright.
+/// Allow the bounded entry task time to finish and confirm two peer updates.
 const BOARD_FOR: Duration = Duration::from_secs(4);
 /// While down: health held, knees bent, this often.
 const HOLD_EVERY: Duration = Duration::from_millis(250);
@@ -145,6 +144,7 @@ enum Life {
 #[derive(Clone, Debug, Default)]
 pub struct Counts {
     pub reports: u64,
+    pub wanted_changes: u64,
     pub clears: u64,
     pub downs: u64,
     pub revived: u64,
@@ -158,6 +158,28 @@ pub struct Counts {
 }
 
 /// One frame's view of things.
+#[derive(Clone, Copy)]
+struct Ride {
+    since: Instant,
+    car: Guid,
+    instance: u32,
+    driver: Guid,
+    seat: i32,
+    observed: Option<u32>,
+}
+
+fn passenger_confirmed(observed: &mut Option<u32>, seq: u32, seat: Option<i8>, want: i32) -> bool {
+    if want < 0 || seat.map(i32::from) != Some(want) {
+        *observed = None;
+        return false;
+    }
+    if let Some(prev) = *observed {
+        return coop_net::newer(seq, prev);
+    }
+    *observed = Some(seq);
+    false
+}
+
 pub struct Ctx<'a> {
     pub pursuit: Pursuit,
     pub me: Option<Guid>,
@@ -165,6 +187,8 @@ pub struct Ctx<'a> {
     pub name: &'a str,
     pub stand_in: Option<Guid>,
     pub their_car: Option<Guid>,
+    pub ride_sample: Option<(u32, u32)>,
+    pub local_driver_car: Option<Guid>,
     pub rules: Rules,
     /// The interact key went down this frame.
     pub interact: bool,
@@ -192,7 +216,9 @@ pub struct Team {
     /// Money sharing found not to work in this game: off for the session.
     money_broken: bool,
     /// Getting into their car: since when, which car, which seat.
-    boarding: Option<(Instant, Guid, i32)>,
+    boarding: Option<Ride>,
+    notice: Option<(Instant, String)>,
+    pub(crate) ride_hint: bool,
     /// Health a moment ago, for the log when a death comes.
     last_health: Option<i32>,
     was_dead: bool,
@@ -230,6 +256,8 @@ impl Default for Team {
             last_money: None,
             money_broken: false,
             boarding: None,
+            notice: None,
+            ride_hint: false,
             last_health: None,
             was_dead: false,
             catch_tries: 0,
@@ -268,6 +296,7 @@ impl Team {
     /// (a hot reload while down leaves the player frozen and invincible,
     /// since nothing can be undone while the plugin unloads).
     pub fn reset_player(&mut self, m: &Mod, me: Guid) -> String {
+        self.notice = None;
         let was_down = self.downed();
         self.life = Life::Up;
         self.boarding = None;
@@ -287,8 +316,9 @@ impl Team {
     }
 
     /// One frame. Gives back a line for the HUD, and whether it is urgent.
-    pub fn step(&mut self, m: &Mod, session: &Session, c: &Ctx) -> Option<(String, bool)> {
-        let me = c.me?;
+    pub fn step(&mut self, m: &Mod, session: &Session, c: &Ctx, paired: &mut Paired) -> Option<(String, bool)> {
+        self.ride_hint = false;
+        let Some(me) = c.me else { self.interrupt_ride(paired); return None; };
         self.watch_death(m, me);
         if c.rules.shared_wanted && c.pursuit != Pursuit::Paused {
             self.wanted(m, me, c);
@@ -322,7 +352,13 @@ impl Team {
         }
         let prompt = self.life(m, me, c);
         let prompt = prompt.or_else(|| self.revive_them(m, session, me, c));
-        prompt.or_else(|| self.ride(m, me, c))
+        if prompt.is_some() || self.downed() {
+            self.interrupt_ride(paired);
+            return prompt;
+        }
+        let line = self.ride(m, me, c, paired);
+        self.ride_hint = line.is_some();
+        line
     }
 
     /// The partner revived this player.
@@ -380,6 +416,7 @@ impl Team {
     /// Never compare a new peer's first sample with the last session's
     /// wanted level or balance. Keep local downed and bleed-out state.
     pub fn peer_left(&mut self) {
+        self.notice = None;
         let own = self.loot.mine;
         if own.value > 0 || own.deposit > 0 || self.loot.line().is_some() {
             self.last_ledger = Some(format!("Mine {} bags ${}, deposit ${} ({})",
@@ -455,6 +492,7 @@ impl Team {
         } else {
             guest_wanted(c.pursuit, mine, theirs, self.theirs_before)
         };
+        self.counts.wanted_changes += u64::from(self.last_local != mine);
         self.last_local = mine;
         match action {
             WantedStep::Report if self.last_report.is_none_or(|t| t.elapsed() >= REPORT_EVERY) => {
@@ -712,47 +750,120 @@ impl Team {
 
     /// The copy of their car beside this player, a free seat in it: the
     /// key gets in.
-    fn ride(&mut self, m: &Mod, me: Guid, c: &Ctx) -> Option<(String, bool)> {
-        let car = c.their_car?;
-        if world::vehicle_of(m, me) == Some(car) {
-            if let Some((since, _, seat)) = self.boarding.take() {
-                dlog!(Info, "team", "you got in beside {} (seat {seat}) after {:.1} s", c.name, since.elapsed().as_secs_f32());
+    pub(crate) fn interrupt_ride(&mut self, paired: &mut Paired) {
+        if self.boarding.take().is_some() { paired.ride(Outcome::Cancelled(Cancel::Interrupted)); }
+        self.notice = None;
+    }
+
+    pub(crate) fn passive_notice(&self) -> bool { self.notice.is_some() }
+
+    fn feedback(&mut self, text: String) -> Option<(String, bool)> {
+        self.notice = Some((Instant::now(), text.clone()));
+        Some((text, false))
+    }
+
+    fn cancelled(&mut self, paired: &mut Paired, reason: Cancel) -> Option<(String, bool)> {
+        paired.ride(Outcome::Cancelled(reason));
+        self.feedback(reason.label().into())
+    }
+
+    fn ride(&mut self, m: &Mod, me: Guid, c: &Ctx, paired: &mut Paired) -> Option<(String, bool)> {
+        if let Some((at, text)) = &self.notice && at.elapsed() < Duration::from_millis(1500) {
+            return Some((text.clone(), false));
+        }
+        self.notice = None;
+        let pending = self.boarding.take();
+        // A takeover can invalidate the protected ride before the normal seat check.
+        // Use only the seated local sample for the originally requested vehicle.
+        if pending.as_ref().is_some_and(|r| Some(r.car) == c.local_driver_car) {
+            paired.ride(Outcome::Observed(Some(-1)));
+        }
+        let (Some(car), Some(driver), Some((instance, seq)), Some(vehicle)) =
+            (c.their_car, c.stand_in, c.ride_sample, c.them.and_then(|p| p.vehicle.as_ref()))
+        else { return pending.and_then(|_| self.cancelled(paired, Cancel::Interrupted)); };
+        if vehicle.instance != instance || instance == 0 || world::model_of(m, car) != Some(vehicle.model) {
+            return pending.and_then(|_| self.cancelled(paired, Cancel::ChangedCar));
+        }
+        if vehicle.entering || vehicle.seat != -1 || world::ped_in_seat(m, car, -1) != Some(driver) {
+            return pending.and_then(|_| self.cancelled(paired, Cancel::Driver));
+        }
+        if world::is_dead(m, me) { return pending.and_then(|_| self.cancelled(paired, Cancel::Interrupted)); }
+        let current = world::vehicle_of(m, me);
+        if let Some(mut r) = pending {
+            if (r.car, r.instance) != (car, instance) || current.is_some_and(|g| g != car) {
+                return self.cancelled(paired, Cancel::ChangedCar);
             }
-            return None;
-        }
-        if let Some((since, boarding, seat)) = self.boarding {
-            if boarding != car || world::vehicle_of(m, me).is_some() {
-                self.boarding = None;
-            } else if since.elapsed() > BOARD_FOR {
-                dlog!(Info, "team", "getting in took over {} s: putting you in seat {seat}", BOARD_FOR.as_secs());
-                world::put_in(m, me, car, seat);
-                self.boarding = None;
+            if r.driver != driver { return self.cancelled(paired, Cancel::Driver); }
+            if r.since.elapsed() >= BOARD_FOR { return self.cancelled(paired, Cancel::Timeout); }
+            if current == Some(car) {
+                let seat = world::seat_of(m, me, car);
+                paired.ride(Outcome::Observed(seat));
+                if passenger_confirmed(&mut r.observed, seq, seat, r.seat) {
+                    paired.ride(Outcome::Confirmed(r.seat));
+                    return self.feedback(format!("Passenger seat {} confirmed", r.seat + 1));
+                }
+                if seat.is_some_and(|s| i32::from(s) != r.seat) {
+                    return self.cancelled(paired, Cancel::WrongSeat);
+                }
+            } else if r.observed.is_some() { return self.cancelled(paired, Cancel::Left); }
+            else if !world::boarding_safe(m, car) { return self.cancelled(paired, Cancel::Unsafe); }
+            else if !world::seat_empty(m, car, r.seat) { return self.cancelled(paired, Cancel::SeatTaken); }
+            else if !world::coords(m, me).zip(world::coords(m, car))
+                .is_some_and(|(a,b)| a.distance(b) <= BOARD_M) {
+                return self.cancelled(paired, Cancel::TooFar);
             }
-            return None;
+            self.boarding = Some(r);
+            return Some(("Boarding as passenger".into(), false));
         }
-        if world::vehicle_of(m, me).is_some() {
-            return None;
-        }
-        let (mine, at) = (world::coords(m, me)?, world::coords(m, car)?);
-        if world::flat_distance(mine, at) > BOARD_M {
-            return None;
-        }
+        if current.is_some() || world::coords(m, me)?.distance(world::coords(m, car)?) > BOARD_M
+            || !world::boarding_safe(m, car) { return None; }
         let Some(seat) = world::free_passenger_seat(m, car) else {
-            return Some((format!("No free seat beside {}", c.name), false));
+            return Some(("No passenger seat available".into(), false));
         };
         if c.interact {
+            paired.ride(Outcome::Requested(seat));
+            if !world::board(m, me, car, seat) { return self.cancelled(paired, Cancel::Refused); }
             self.counts.boards += 1;
-            self.boarding = Some((Instant::now(), car, seat));
-            world::board(m, me, car, seat);
-            dlog!(Info, "team", "getting into {}'s car (seat {seat})", c.name);
+            self.boarding = Some(Ride { since: Instant::now(), car, instance, driver, seat, observed: None });
+            return Some(("Boarding as passenger".into(), false));
         }
-        Some((format!("Press {} to ride with {}", c.key, c.name), false))
+        Some((format!("[{}] Ride as passenger", c.key), false))
     }
 }
+
+use crate::paired::{Cancel, Paired, Ride as Outcome};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ride_feedback_is_passive_and_clears_on_disconnect() {
+        let mut team = Team::default();
+        let mut paired = Paired::default();
+        paired.enable(true);
+        paired.ride(Outcome::Requested(0));
+        let notice = team.cancelled(&mut paired, Cancel::SeatTaken);
+        assert_eq!(notice, Some(("Passenger seat taken".into(), false)));
+        assert!(team.passive_notice());
+        assert!(team.boarding.is_none());
+        team.peer_left();
+        assert!(!team.passive_notice());
+        let mut data = String::new();
+        paired.append(&mut data);
+        assert!(data.contains("paired_cancel_SeatTaken=1\n"));
+    }
+
+    #[test]
+    fn ride_requires_exact_seat_and_distinct_samples() {
+        let mut seen = None;
+        for seat in [Some(-1), None, Some(1), Some(0), Some(0)] {
+            assert!(!passenger_confirmed(&mut seen, 9, seat, 0));
+        }
+        assert!(!passenger_confirmed(&mut seen, 8, Some(0), 0));
+        assert!(passenger_confirmed(&mut seen, 10, Some(0), 0));
+        assert!(!passenger_confirmed(&mut seen, 11, Some(-1), -1));
+    }
 
     #[test]
     fn reconnect_drops_economy_and_pursuit_baselines() {

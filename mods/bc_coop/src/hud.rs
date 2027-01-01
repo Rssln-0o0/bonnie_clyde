@@ -18,6 +18,45 @@ const NAME_UP_TO_M: f32 = 120.0;
 /// A waypoint moved further than this is a new waypoint (m).
 const WAYPOINT_MOVED_M: f32 = 2.0;
 
+#[derive(Clone)]
+pub(crate) struct Hint {
+    pub text: String,
+    pub scale: f32,
+    pub width: f32,
+    pub bg: u32,
+    pub accent: u32,
+}
+
+impl Hint {
+    fn new(text: &str, prefs: crate::settings::Interface) -> Self {
+        let scale = prefs.menu_percent.clamp(75, 125) as f32 / 100.;
+        let (bg, accent) = match (prefs.basic_overlay, prefs.theme) {
+            (true, _) => (0x000000ff, 0xffffffff),
+            (_, 1) => (0x082433fa, 0x73efdfff),
+            (_, 2) => (0x000000ff, 0xffe353ff),
+            _ => (0x161321f5, 0xffa190ff),
+        };
+        let width = (text.chars().count() as f32 * 0.007 + 0.035).clamp(0.16, 0.48) * scale;
+        Self { text: text.into(), scale, width, bg, accent }
+    }
+}
+
+#[test]
+fn ride_hint_respects_display_preferences() {
+    let mut p = crate::settings::Interface::DEFAULT;
+    let text = "[F8] Ride as passenger";
+    let first = Hint::new(text, p);
+    p.menu_percent = 160;
+    p.theme = 1;
+    let second = Hint::new(text, p);
+    assert_eq!(second.scale, 1.25);
+    assert_eq!(second.text, text);
+    assert!(second.width > first.width);
+    assert_ne!(first.accent, second.accent);
+    p.basic_overlay = true;
+    assert_eq!(Hint::new(text, p).accent, 0xffffffff);
+}
+
 /// What the HUD shows this frame.
 pub struct Info<'a> {
     pub ping_ms: Option<f32>,
@@ -30,6 +69,7 @@ pub struct Info<'a> {
     pub stand_in: Option<Guid>,
     /// A line from the team rules (what to press, the bleed-out time), and
     /// whether it is urgent.
+    pub ride_style: Option<crate::settings::Interface>,
     pub prompt: Option<(String, bool)>,
 }
 
@@ -97,7 +137,11 @@ impl Hud {
             self.name_tag(m, &info, them, where_they_are);
             if info.me.is_some_and(|p| !p.scene) {
                 if let Some((text, urgent)) = &info.prompt {
-                    vicehook::label(text, 0.5, 0.82, 0.96, if *urgent { 0xFF83_80FF } else { 0xFFFF_FFFF });
+                    if let Some(style) = info.ride_style {
+                        vicehook::ride_hint(Hint::new(text, style));
+                    } else {
+                        vicehook::label(text, 0.5, 0.82, 0.96, if *urgent { 0xFF83_80FF } else { 0xFFFF_FFFF });
+                    }
                 }
                 let mut line = info.loot.clone().unwrap_or_default();
                 if info.fresh && them.wanted > 0 {

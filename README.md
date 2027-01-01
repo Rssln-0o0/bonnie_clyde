@@ -19,7 +19,7 @@
 One player hosts. The other joins by address. Drive together, try a pawn shop robbery or escape a pursuit as Jason and Lucia. B&C is built for **two players in free roam**. Story missions are outside its scope.
 
 > [!IMPORTANT]
-> This branch describes the **v0.4.0 candidate, protocol 11**. The v0.3.0 release uses protocol 10. Both players need the same package. Check the [release title and files](https://github.com/Rssln-0o0/bonnie_clyde/releases) before installing. For RC2, download the ViceHook or Universal ZIP from the [public RC2 release](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.0-2).
+> This branch describes the **v0.4.5 candidate, protocol 11**. The v0.3.0 release uses protocol 10. Both players need the same package. Check the [release title and files](https://github.com/Rssln-0o0/bonnie_clyde/releases) before installing. For RC1, download the ViceHook or Universal ZIP from the [public RC1 release](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.5-1).
 
 ## Installation
 
@@ -44,7 +44,7 @@ The dedicated ViceHook package contains only an ASI. The universal package can a
 
 ## Play together
 
-1. Load a free-roam save on both PCs. Open the menu and compare the footer. **RC2** shows `v0.4.0-rc.2 | Protocol 11`. Older menus may only show the version.
+1. Load a free-roam save on both PCs. Open the menu and compare the footer. **RC1** shows `v0.4.5-rc.1 | Protocol 11`. Older menus may only show the version.
 2. In **Customization**, choose different characters or leave Auto selected. Under **Connect**, agree on a private session code. Match capitalization.
 3. **Host** selects **Host a session → Address to share** and privately sends the complete address for the network both players use.
 4. **Friend** selects **Join a friend**, enters that address and presses Enter. On the same home network choose the Wi-Fi or Ethernet address. For different homes, a shared private Radmin VPN network is an option when direct access fails.
@@ -52,19 +52,23 @@ The dedicated ViceHook package contains only an ASI. The universal package can a
 
 [Walk through your first session](docs/guide.md) · [Fix a failed connection](docs/guide.md#connection-troubleshooting) · [Recover a missing partner](docs/guide.md#recover-sync-without-leaving)
 
-## What v0.4.0 changes
+## What changed in v0.4.5 RC1
+
+Passenger entry checks the requested seat and driver. Vehicle recovery, sprint smoothing, door access and robbery synchronization have been revised. Optional paired diagnostics help compare both views. [Release notes](RELEASE.md) · [Two-player test route](docs/p5-v045.md)
+
+## Included features
 
 - Movement buffering adapts to uneven delivery. Combat uses recent position history where available. Physical network latency still matters.
 - The standalone VODKA, WingVIn and Larp paths can keep receiving packets between game frames. ViceHook processes packets during game ticks for hot-reload safety.
 - Appearance, car parts and plates depend on the features available on both PCs. [Appearance and vehicle limits](docs/appearance-vehicles.md)
-- **Customization → Interface** controls display preferences. The menu artwork varies by loader. RC2 adds the protocol beside the version.
+- **Customization → Interface** controls display preferences. The menu artwork varies by loader. The menu shows the protocol beside the version.
 - **Diagnostics → Recovery and feedback** offers local reports and manual repairs.
 
 The nearby world is shared within a limited area. Distant tracking can continue outside it. Mission detection can pause synchronization. Some scripted safes, NPC reactions, outfits and rewards can differ. [Shared world](docs/p1-free-roam.md) · [Weapons](docs/p0-weapons.md) · [Robberies and payouts](docs/p2-robberies.md) · [Combat](docs/p3-combat.md)
 
 ## Report a problem
 
-Save reports on both PCs via **Diagnostics → Recovery and feedback → Save local diagnostics**. Inspect the numbered files in the B&C logs folder. Share only reviewed reports with the [playtest issue form](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose). Keep addresses, codes, usernames, raw logs, saves and crash dumps private. [Reporting guide](docs/guide.md#report-a-problem)
+Save reports on both PCs via **Diagnostics → Recovery and feedback → Save local diagnostics**. Inspect the numbered files in the B&C logs folder. Keep the files private. Share a redacted summary using the [playtest issue form](https://github.com/Rssln-0o0/bonnie_clyde/issues/new/choose). Keep addresses, codes, usernames, raw logs, saves and crash dumps private. [Reporting guide](docs/guide.md#report-a-problem)
 
 ## Development
 

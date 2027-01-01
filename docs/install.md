@@ -11,10 +11,10 @@ Use the same **binary ZIP** on both PCs. Pick the version in the release title a
 | What you have | What to do |
 |---|---|
 | v0.3.0 archive | Stay on this archive together or upgrade together. It uses protocol 10. Follow the instructions bundled with that release. |
-| v0.4.0 ViceHook candidate containing `bc_coop.asi` | Use the ViceHook row below. For the legacy Larp adapter, rename a copy of the ASI to bc_coop.dll and use the Larp row. This package needs ViceHook. |
-| v0.4.0 universal candidate containing `bonnie-clyde/bc_coop.dll`, `mod.toml` and `icon.svg` | Choose one row per PC. Mixed loaders are a test scenario. Start with matching loaders if you can. |
+| v0.4.5 ViceHook candidate containing `bc_coop.asi` | Use the ViceHook row below. For the legacy Larp adapter, rename a copy of the ASI to bc_coop.dll and use the Larp row. This package needs ViceHook. |
+| v0.4.5 universal candidate containing `bonnie-clyde/bc_coop.dll`, `mod.toml` and `icon.svg` | Choose one row per PC. Mixed loaders are a test scenario. Start with matching loaders if you can. |
 
-[Download v0.4.0 RC2](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.0-2) for community testing. Check the [release list](https://github.com/Rssln-0o0/bonnie_clyde/releases) for public packages. Never substitute a DLL from a different release.
+[Download v0.4.5 RC1](https://github.com/Rssln-0o0/bonnie_clyde/releases/tag/rc-0.4.5-1) for community testing. Check the [release list](https://github.com/Rssln-0o0/bonnie_clyde/releases) for public packages. Never substitute a DLL from a different release.
 
 ## Fresh installation
 
@@ -35,7 +35,7 @@ In File Explorer turn on **View → Show → File name extensions** before renam
 
 1. Disconnect, exit the game and save a copy of your working plugin, data folder and saves separately.
 2. Replace the plugin in its existing location. For WingVIn replace the complete plugin folder, then check its enable switch again. Preserve the separate data folder.
-3. Start in free roam. Your saved key overrides the default. In RC2 and newer, compare the **version and protocol** at the bottom of both menus. RC1 and older builds may show only a version. Check **Diagnostics → Session compatibility** for the full build comparison after joining.
+3. Start in free roam. Your saved key overrides the default. Compare the **version and protocol** at the bottom of both menus. Check **Diagnostics → Session compatibility** for the full build comparison after joining.
 4. If the old version still appears, check the launcher path and duplicate plugins. A restart is required after changing loaders. Never hot-reload standalone VODKA.
 5. Saved switches win over new defaults. For fresh synchronization preferences use **Advanced → Synchronization → Restore sync defaults** if available. Recheck both players' options before reconnecting. Leave experimental payments off for the first session.
 

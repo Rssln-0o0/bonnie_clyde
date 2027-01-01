@@ -4,7 +4,7 @@ Use separate test saves and a trusted partner. The game can autosave world chang
 
 ## Shared containers
 
-Free Roam is automatic in v0.4.0. Inside the shared area, a player can report changes to nearby non-pickup objects. This uses the same object listing as the other free-roam features. The host reuses its existing scan. The guest scans at most every 300 ms when entity handles are available.
+Free Roam is automatic. In v0.4.5 RC1 a nearby guest can report a lock change for a known door. The host checks the door and reads back the result. A changed flag alone cannot establish physical passage or a scripted unlock. Inside the shared area, a player can report changes to nearby non-pickup objects. This uses the same object listing as the other free-roam features. The host reuses its existing scan. The guest scans at most every 300 ms when entity handles are available.
 
 Each PC records an initial baseline. A new broken or fully looted state within 16 m is sent to the partner. The receiving PC checks player proximity, model and position within 20 cm in three dimensions. Ambiguous matches are skipped. It attempts native fragment breakage or the fully looted flag up to three times. Old packets cannot refill containers. Each PC remembers up to 512 changed sites for that session. This covers map objects at shops, camps and outposts that expose these flags. Unrelated nearby props can also qualify.
 

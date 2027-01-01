@@ -134,6 +134,9 @@ pub(super) struct Mirror {
     /// A driver's: when it was last told to drive on.
     drive_at: Option<Instant>,
     hit_at: Option<Instant>,
+    // Last local baseline, independent of newer incoming host health.
+    local_hp: Option<i32>,
+    death_reported: bool,
     /// Since when its model has been asked for without loading.
     loading_since: Option<Instant>,
     /// A vehicle copy's doors, tyres, windows and lights as put on it.
@@ -162,6 +165,8 @@ impl Mirror {
             seat_at: None,
             drive_at: None,
             hit_at: None,
+            local_hp: None,
+            death_reported: false,
             loading_since: None,
             look: None,
             task: ent::task::NONE,
@@ -219,8 +224,15 @@ fn impact_amount(host: i32, here: i32, dead: bool) -> Option<i32> {
     if dead {
         return Some(if host > 0 { host } else { 1000 });
     }
-    let lost = host - here;
+    let lost = host.saturating_sub(here);
     (host > 0 && lost > 0).then_some(lost)
+}
+
+fn local_loss(last: Option<i32>, host: i32, here: i32, dead: bool, reported: bool) -> Option<i32> {
+    if dead && reported { return None; }
+    if dead { return impact_amount(host, here, true); }
+    // Never count a host heal or a previous unconfirmed wound as local damage.
+    impact_amount(last.unwrap_or(host), here, false).map(|n| n.min(host)).filter(|n| *n > 0)
 }
 
 /// The same for a vehicle's body, read 0 to 1, in thousandths.
@@ -580,6 +592,10 @@ impl Crowd {
                     // Compare per ID before even considering model replacement.
                     Some(c) if !coop_net::newer(round, c.round) => continue,
                     Some(c) if c.ent.model == e.model && c.ent.kind == e.kind => {
+                        if e.kind == ent::PED {
+                            self.counts.ped_deaths += u64::from(e.has(ent::DEAD) && !c.ent.has(ent::DEAD));
+                            self.counts.reactions += u64::from(super::host::threat(e.task) && c.ent.task != e.task);
+                        }
                         c.round = round;
                         c.ent = e;
                         c.heard = now;
@@ -810,6 +826,9 @@ impl Crowd {
                 c.seat_at = Some(now);
             }
         }
+        c.local_hp = None;
+        c.death_reported = false;
+        c.hit_at = None;
         c.slot = Slot::Have(g);
         // A fresh copy: shut, whole and idle.
         c.look = None;
@@ -1181,6 +1200,10 @@ impl Crowd {
         dlog!(Debug, "crowd", "removing the copy of {id}: {why}");
         match c.slot {
             Slot::Have(g) => {
+                // A streamed-out handle can be reused. Never delete its replacement.
+                if c.vehicle() && (self.reaper.spared(g) || world::model_of(m, g) != Some(c.ent.model)) {
+                    return;
+                }
                 if c.vehicle() {
                     for r in self.copies.values_mut().filter(|r| r.ent.car == Some(id)) {
                         if let Slot::Have(p) = r.slot {
@@ -1189,6 +1212,7 @@ impl Crowd {
                         }
                     }
                 }
+                if c.vehicle() && !world::vacant_except(m, g, None) { return; }
                 if !self.reaper.delete(m, g, c.vehicle()) {
                     dlog!(
                         Info,
@@ -1356,12 +1380,17 @@ fn update_ped(
     // the health put back to the host's, whose word it is.
     if let Some(source) = damage_source(m, g, ctx) {
         let here = world::health(m, g).unwrap_or(c.ent.health);
-        let amount = impact_amount(c.ent.health, here, dead);
+        let amount = local_loss(c.local_hp, c.ent.health, here, dead, c.death_reported)
+            .filter(|_| f.effects && now.saturating_duration_since(c.heard) <= crate::roam::HIT_WINDOW);
         let asked = amount.is_some() && world::coords(m, g).is_some_and(|p| crate::asked::near(arr(p)));
         match report(amount, asked) {
             Report::Nothing => {}
             Report::Send(amount) => {
-                counts.impacts_sent += u64::from(send_impact(m, f, c, source, amount));
+                if send_impact(m, f, c, source, amount) {
+                    counts.impacts_sent += 1;
+                    counts.ped_hits += 1;
+                    c.death_reported = dead;
+                }
                 c.hit_at = Some(now);
                 dlog!(
                     Debug,
@@ -1370,6 +1399,7 @@ fn update_ped(
                 );
             }
             Report::Asked => {
+                c.death_reported = dead;
                 // Killed here, it waits as if hit for the host's word.
                 c.hit_at = Some(now);
                 note_asked(counts, id, "a ped");
@@ -1395,9 +1425,15 @@ fn update_ped(
         counts.respawns += 1;
         return;
     }
-    if c.ent.health > 0 && world::health(m, g).is_some_and(|h| (h - c.ent.health).abs() > 1) {
+    let hp = world::health(m, g);
+    // Allow one short round trip before healing a just-hit mirror from a
+    // pre-impact packet. The host can still lower HP or confirm death now.
+    let waiting = c.hit_at.is_some_and(|t| now.saturating_duration_since(t) < FRESH);
+    c.local_hp = if c.ent.health > 0 && hp.is_some_and(|h|
+        h > c.ent.health + 1 || (!waiting && h < c.ent.health - 1)) {
         world::set_health(m, g, c.ent.health);
-    }
+        world::health(m, g)
+    } else { hp };
     if c.ent.weapon != 0 && !ctx.parts.arm {
         firsts.log(BARE_COPIES, "copies' guns", || {
             format!(
@@ -1829,6 +1865,14 @@ mod tests {
             vec![2, 9, 4, 1]
         );
         assert!(spawn_order(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn delayed_health_does_not_turn_a_second_hit_into_two_hits() {
+        assert_eq!(local_loss(Some(150), 200, 150, false, false), None);
+        assert_eq!(local_loss(Some(150), 200, 125, false, false), Some(25));
+        assert_eq!(local_loss(Some(150), 150, 0, true, false), Some(150));
+        assert_eq!(local_loss(Some(150), 150, 0, true, true), None);
     }
 
     #[test]

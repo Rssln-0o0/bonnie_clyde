@@ -63,6 +63,7 @@ extern "C" fn native_exists(hash: u64) -> bool {
     host().is_some_and(|h| h.natives().exists(hash))
 }
 extern "C" fn invoke(hash: u64, args: *const u64, count: u32, out: *mut u64) -> bool {
+    let _timing = crate::pacing::probe(false);
     if count > 32 || out.is_null() || (count != 0 && args.is_null()) {
         return false;
     }

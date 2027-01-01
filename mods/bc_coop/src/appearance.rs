@@ -22,6 +22,11 @@ pub struct Appearance {
     installed: Vec<[u8; 12]>,
     added_parts: Vec<u32>,
     clothing_requests: usize,
+    captured: u64,
+    published: u64,
+    received: u64,
+    matched: u64,
+    deferred: u64,
     part_changes: usize,
     part_failures: usize,
 }
@@ -32,6 +37,7 @@ impl Default for Appearance {
             enabled: true, clothes: Channel::default(), car: Channel::default(),
             scan: None, driver_instance: None, negotiated: (false,false), wardrobe: Progress::default(), jobs: Default::default(), garage: Progress::default(), vehicle: Default::default(),
             installed: Vec::new(), added_parts: Vec::new(), clothing_requests: 0,
+            captured: 0, published: 0, received: 0, matched: 0, deferred: 0,
             part_changes: 0, part_failures: 0,
         }
     }
@@ -121,6 +127,14 @@ impl Appearance {
     /// Keep matching snapshots but reconcile streamed targets immediately.
     // Run before consuming incoming events so a transition never erases a
     // snapshot accepted on this frame, or reuses a stale one after reconnect.
+    pub(crate) fn deferrals(&self) -> u64 { self.deferred }
+
+    pub(crate) fn parts_report(&self) -> String {
+        format!("parts_enabled={}\nparts_captured={}\nparts_sent={}\nparts_received={}\nparts_matched_checks={}\nparts_deferred_checks={}\nparts_verified={}\nparts_failed={}\n",
+            self.negotiated.1, self.captured, self.published, self.received, self.matched, self.deferred,
+            self.part_changes, self.part_failures)
+    }
+
     pub(crate) fn negotiate(&mut self, channels: crate::customization::Channels) {
         let next=(channels.clothes,channels.parts);
         if self.negotiated==next { return; }
@@ -198,6 +212,7 @@ impl Appearance {
             && world::model_of(m, car) == Some(v.model)
             && let Some(ids) = crate::car_style::parts(car)
         {
+            self.captured += 1;
             self.car.publish(
                 f.session,
                 Snapshot {
@@ -207,6 +222,7 @@ impl Appearance {
                 },
                 now,
             );
+            if self.car.sent.as_ref().is_some_and(|(_, t)| *t == now) { self.published += 1; }
         }
     }
 
@@ -283,12 +299,16 @@ impl Appearance {
         let Some(bytes) = self.car.matching(v.model, Some(v.instance)) else {
             return;
         };
-        if !self.garage.ready(car, now)
-            || !stopped(v.vel)
+        if !self.garage.ready(car, now) { return; }
+        self.matched += 1;
+        if !stopped(v.vel)
             || world::model_of(m, car) != Some(v.model)
             || !world::velocity(m,car).is_some_and(|s| stopped([s.x,s.y,s.z]))
             || !world::vacant_except(m, car, Some(ped))
+            || world::ped_in_seat(m, car, -1) != Some(ped)
+            || !world::upright(m, car)
         {
+            self.deferred += 1;
             return;
         }
         let Some(actual) = crate::car_style::parts(car) else { return };
@@ -341,6 +361,12 @@ impl Appearance {
             self.garage.audit(now);
         }
     }
+}
+
+// The latch intentionally remembers the last handle for parking. After a
+// passenger exits, its cached handle alone must not suppress parts forever.
+fn local_car(target: Guid, last: Option<Guid>, seated_or_unknown: bool) -> bool {
+    seated_or_unknown && last == Some(target)
 }
 
 fn stopped(v: [f32; 3]) -> bool {
@@ -407,6 +433,7 @@ impl Feature for Appearance {
                 bytes: bytes.clone(),
             };
             if vehicle.is_some() {
+                self.received += 1;
                 if f.styles.parts && f.cars && self.car.receive(*id, snap) {
                     self.garage.attempts.clear();
                     self.garage.next = None;
@@ -463,7 +490,8 @@ impl Feature for Appearance {
             && f.copy_instance == Some(v.instance)
         {
             if let Some(ped) = f.stand_in
-                && v.instance != 0 && Some(car) != f.sampled_car
+                && v.instance != 0 && !local_car(car, f.sampled_car,
+                    f.me_state.is_none_or(|state| state.vehicle.is_some()))
                 && Some(car) != f.parked_car && Some(ped) != f.me && Some(ped) != f.companion
             {
                 self.customize(m, car, ped, v, now);
@@ -488,6 +516,16 @@ impl Feature for Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passenger_exit_releases_the_latched_car_for_readback() {
+        let car = Guid { high: 1, low: 4 };
+        assert!(local_car(car, Some(car), true));
+        assert!(!local_car(car, Some(car), false));
+        let mut a = Appearance::default();
+        a.captured = 3;
+        assert!(a.parts_report().contains("parts_captured=3"));
+    }
+
     #[test]
     fn do_not_strip_factory_parts_or_failed_replacements() {
         let p = Progress::default();

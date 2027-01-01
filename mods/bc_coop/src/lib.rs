@@ -41,6 +41,8 @@ mod moves;
 mod objects;
 mod probe;
 mod budget;
+mod pacing;
+mod paired;
 mod transit;
 #[cfg(test)]
 mod simulation;
@@ -211,6 +213,8 @@ struct Coop {
     last_compatibility: Option<compatibility::Report>,
     marks: u32,
     perf: Perf,
+    pacing: pacing::Pacing,
+    paired: paired::Paired,
     budget: budget::Budget,
     transit: transit::Transit,
     rewind: rewind::Ledger,
@@ -252,6 +256,10 @@ fn coop() -> MutexGuard<'static, Option<Coop>> {
     COOP.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// Loader lifecycle tests share the same process-wide mod instance.
+#[cfg(test)]
+static TEST_LIFECYCLE: Mutex<()> = Mutex::new(());
+
 fn new_coop(settings: Settings) -> Coop {
     let roam = roam::Roam::with_disabled(settings.sync_disabled);
     let mut features = feature::Features::default();
@@ -290,6 +298,8 @@ fn new_coop(settings: Settings) -> Coop {
         last_compatibility: None,
         marks: 0,
         perf: Perf::default(),
+        pacing: pacing::Pacing::default(),
+        paired: paired::Paired::default(),
         #[cfg(unified)]
         pad_fallback: Default::default(),
         budget: budget::Budget::default(),
@@ -333,9 +343,12 @@ fn version_and_protocol_fit_one_panel_row() {
 }
 
 fn initialize(m: &Mod) -> Menu {
+    let startup = Instant::now();
     let settings = Settings::load(m);
     settings.interface.apply(m);
+    let open = Instant::now();
     let path = debug::open(m, settings.log_level);
+    let log_time = open.elapsed();
     #[cfg(any(not(wingvin), unified))]
     if !runtime::wingvin() { debug::install_panic_hook(); }
     let mut c = new_coop(settings);
@@ -344,6 +357,8 @@ fn initialize(m: &Mod) -> Menu {
     if !crate::runtime::wingvin() { c.auto = autotest::AutoTest::load(m); }
     dlog!(Info, "mod", "effective experimental preferences: {:?}", c.kept);
     let menu_key = c.settings.menu_key;
+    c.pacing.log_open.record(log_time);
+    c.pacing.init.record(startup.elapsed());
     *coop() = Some(c);
     m.log(&format!(
         "Bonnie & Clyde loaded: {} for the menu{}. Log: {}",
@@ -404,6 +419,7 @@ fn version() -> String {
 }
 
 fn start_session(m: &Mod, c: &mut Coop, s: Session) {
+    let setup = Instant::now();
     c.features.follow.begin_roam(m);
     dlog!(Info, "roam", "Free Roam active, offering {:#06x}, appearance preference {}, supported {}",
         c.roam.offer(c.features.offer()), c.features.appearance.enabled, wardrobe::available() || car_style::available());
@@ -428,13 +444,19 @@ fn start_session(m: &Mod, c: &mut Coop, s: Session) {
     c.last_offset = None;
     c.them_seen = None;
     c.quiet_since = None;
+    c.pacing.setup.record(setup.elapsed());
+    c.pacing.warmup();
 }
 
 fn end_session(m: &Mod, c: &mut Coop, why: &str) {
+    let ending = c.session.is_some().then(Instant::now);
     c.latch = sync::Latch::default();
     asked::clear();
     if c.session.is_some() {
+        c.team.interrupt_ride(&mut c.paired);
+        if c.paired.on() { c.paired.sample(paired::values(c)); }
         c.last_safe_report = Some(report::snapshot_report(c));
+        c.paired.enable(false);
         c.rewind.clear();
     }
     if let Some(mut s) = c.session.take() {
@@ -483,18 +505,31 @@ fn end_session(m: &Mod, c: &mut Coop, why: &str) {
     }
     c.hud.clear(m);
     c.world.release(m);
+    if let Some(start) = ending {
+        let duration = start.elapsed();
+        c.pacing.cleanup.record(duration);
+        if let Some(data) = &mut c.last_safe_report {
+            data.push_str(&format!("final_cleanup_us={}\n", duration.as_micros()));
+        }
+        dlog!(Debug, "perf", "session teardown {} us including network shutdown", duration.as_micros());
+    }
     c.warned_same_role = false;
     c.rules_seen = None;
 }
 
 fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
+    let entered = Instant::now();
     let mut actions = Vec::new();
+    let active;
     {
         let mut guard = coop();
         let Some(c) = guard.as_mut() else { return };
+        active = c.session.is_some() || c.auto.active() || c.selftest.is_some();
+        if active { c.pacing.begin(); }
         // Larp registration may run before script access exists.
         let script = std::thread::current().id();
         if c.customization_thread != Some(script) {
+            let providers = Instant::now();
             #[cfg(all(windows, target_arch="x86_64"))]
             let base = if vicehook::active() { None } else { game_image::find() };
             #[cfg(not(all(windows, target_arch="x86_64")))]
@@ -505,6 +540,7 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
             c.profile.plates = car_style::plates();
             c.customization_thread = Some(script);
             c.profile.outfits = wardrobe::available();
+            c.pacing.providers.record(providers.elapsed());
             if let Some(session) = &c.session { session.set_compatibility(c.profile); }
         }
         if c.settings.retry.due() { c.settings.save(m); }
@@ -516,25 +552,28 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         let input_owned = menu.is_open() || typing.is_some() || m.key_pressed(c.settings.menu_key)
             || (m.pad_down(larp_mod_api::pad::RIGHT_SHOULDER) && m.pad_pressed(larp_mod_api::pad::LEFT));
         let mark_pressed = !input_owned && m.key_pressed(c.settings.mark_key);
-        let active = c.session.is_some() || c.auto.active() || c.selftest.is_some();
         if !active {
             // Only jobs explicitly requested or left over from disconnect can
             // call game natives in the background. Never scan story scripts here.
             offline_jobs(m, &mut c.features);
             if !input_owned && !mark_pressed {
+                c.pacing.disconnected(entered, false);
                 return;
             }
             if input_owned && c.last_role_check.is_none_or(|t| t.elapsed() >= ROLE_EVERY) {
                 refresh_role(m, c, game::player_ped(m));
             }
         }
-        let started = active.then(Instant::now);
-        if let Some(start) = started {
-            c.perf.tick();
+        if active {
+            c.perf.tick(entered);
             if let Some(s) = &c.session {
+                let poll = Instant::now();
                 s.poll();
+                c.pacing.poll.record(poll.elapsed());
             }
-            frame(m, c, input_owned, start);
+            if c.paired.on() { c.paired.tick(entered); }
+            frame(m, c, input_owned, entered);
+            if c.paired.on() { c.paired.sample(paired::values(c)); }
             auto_frame(m, c);
         }
         for want in std::mem::take(&mut c.auto_wants) {
@@ -621,12 +660,12 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         if input_owned || menu.is_open() || typing.is_some() {
             input::block_gameplay(m);
         }
-        if let Some(started) = started {
-            let ms = started.elapsed().as_secs_f32() * 1000.0;
-            c.perf.work(ms);
-            if c.session.is_some() { c.budget.observe(ms); }
+        if actions.is_empty() {
+            finish_tick(c, entered, active);
+            return;
         }
     }
+    let dispatch = Instant::now();
     // run() locks Coop itself. Dispatch only after releasing the tick guard.
     for action in actions {
         // Typed commands, addresses and session codes can contain private data.
@@ -657,6 +696,22 @@ fn tick(m: &Mod, menu: &mut Menu, typing: &mut Option<Typing>) {
         if !typed && !connection { dlog!(Info, "menu", "-> {}", text.lines().next().unwrap_or("")); }
         menu.status(m, text.lines().next().unwrap_or("").to_owned(), tone);
     }
+    if let Some(c) = coop().as_mut() {
+        c.pacing.actions.record(dispatch.elapsed());
+        finish_tick(c, entered, active);
+    }
+}
+
+fn finish_tick(c: &mut Coop, start: Instant, active: bool) {
+    if !active {
+        c.pacing.disconnected(start, true);
+        return;
+    }
+    let end = Instant::now();
+    let ms = end.duration_since(start).as_secs_f32() * 1000.0;
+    c.pacing.finish(start, end);
+    c.perf.work(ms);
+    if c.session.is_some() { c.budget.observe(ms); }
 }
 
 /// The unattended test's frame: what this game sees, for `autotest.rs`.
@@ -774,7 +829,9 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     let waiting = c.selftest.is_none() && !c.auto.active() && network.as_ref().is_some_and(|(v, _, _)|
         v.partner.is_none() && matches!(v.status, Status::Waiting | Status::Connecting));
     if c.missing_natives.is_none() {
+        let audit = Instant::now();
         c.missing_natives = Some(check_natives(m, c));
+        c.pacing.audit.record(audit.elapsed());
     }
     let me = game::player_ped(m);
     if let Some(player) = me && c.partner.protect_player(player) {
@@ -820,6 +877,13 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
         c.me_state = me.and_then(|p| sync::sample(m, p, &mut c.latch));
         if let Some(s) = c.me_state.as_mut() {
             s.scene |= local_scene;
+            // A native seat shuffle cannot grant network ownership. Do not
+            // publish an invented passenger seat or another driver's controls.
+            if s.vehicle.as_ref().is_some_and(|v| v.seat == -1)
+                && c.partner.unauthorized_driver(c.latch.sampled_car(), c.features.wheel.approved_driver())
+            {
+                s.vehicle = None;
+            }
             let report = if c.partner.suspended() || c.partner.pending() || local_scene {
                 0
             } else { c.monitor.replica_status(c.partner.ped().is_some()) };
@@ -862,6 +926,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     for event in events {
         match event {
             Event::Joined { name, role } => {
+                c.paired.note(paired::Phase::Joined);
+                c.pacing.warmup();
                 if let Some((addr, punch)) = c.pending_host.take()
                     && !view.hosting && view.status == Status::Connected && c.settings.remember
                 {
@@ -907,6 +973,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
                 }
             }
             Event::Left { name, reason } => {
+                c.paired.note(paired::Phase::Left);
                 c.last_disconnect = Some(reason.clone());
                 requested = (false, false);
                 for_features.clear();
@@ -918,6 +985,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
                 c.last_replay = None;
                 c.quiet_since = None;
                 c.latch.interrupt();
+                c.team.interrupt_ride(&mut c.paired);
                 c.team.peer_left();
                 c.roam.reset();
                 c.features.set_roam(None);
@@ -958,6 +1026,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
                 c.warned_same_role = false;
             }
             Event::Mark { name, id, note } => {
+                c.paired.note(paired::Phase::MarkReceived);
                 c.auto.on_mark(&note, &c.partner.counts, c.partner.ped());
                 dlog!(Info, "mark", "MARK #{id} by {name} (received): {}", if note.is_empty() { "(no note)" } else { &note });
                 m.notify(&format!("co-op: {name} marked a moment (#{id})"), 4000);
@@ -1050,6 +1119,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     }
 
     let partner = view.partner.as_ref();
+    if let Some(p) = partner { c.paired.stream(p.state_age, p.stalled(), p.stream_resumed); }
     let was_paused = c.roam.paused();
     {
         let before = (c.roam.phase, c.roam.channels);
@@ -1289,6 +1359,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     }
 
     let stats = session.stats();
+    c.partner.approved_driver = c.features.wheel.approved_driver();
     let ping_ms = partner.and(stats.live_rtt());
     c.transit.policy.update(&stats, partner.and_then(|p| p.state_age));
     c.budget.network_pressure(c.transit.policy.busy());
@@ -1341,7 +1412,13 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
                 visual = Some(c.transit.render(s, seq, age, viewed_at, ping_ms));
             }
             if let Some(rendered)=visual.as_mut() { style_channels.filter_vehicle(rendered); }
-            c.partner.step(m, me, visual.as_ref().or(state.as_ref()), p.state_age, p.role, local_scene, rules, crowd);
+            let replica = Instant::now();
+            let previous_copy = c.partner.copy_instance();
+            c.partner.step(m, me, visual.as_ref().or(state.as_ref()), p, p.role, local_scene, rules, crowd);
+            if c.paired.on() && previous_copy != c.partner.copy_instance() {
+                c.paired.note(paired::Phase::VehicleChanged);
+            }
+            c.pacing.replica.record(replica.elapsed());
         } else if c.partner.ped().is_some() || c.partner.car().is_some() || c.partner.pending() {
             // Explicit settings or incompatible capabilities, not a temporary gap.
             c.partner.remove(m, me);
@@ -1467,6 +1544,11 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     // revives, seat swaps, or other interactions using the previous sample.
     let available = !c.partner.suspended() && !c.roam.suspend_replica() && !local_scene && me.is_some();
     let them = partner.filter(|_| available).and_then(|p| p.state.as_ref());
+    if c.paired.on() && !local_scene && let Some((a, b)) = c.me_state.as_ref().zip(them)
+        && [a, b].iter().all(|s| !s.vehicle.as_ref().is_some_and(|v| v.entering))
+    {
+        c.paired.seats([a,b].map(|s| s.vehicle.as_ref().map(|v| v.seat)));
+    }
     let stand_in = c.partner.ped().filter(|_| available && !c.partner.pending());
     let their_car = c.partner.car().filter(|_| available);
     let ctx = team::Ctx {
@@ -1484,6 +1566,11 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
         name: partner_name,
         stand_in,
         their_car,
+        local_driver_car: c.latch.sampled_car().filter(|_| c.me_state.as_ref()
+            .and_then(|p| p.vehicle.as_ref()).is_some_and(|v| !v.entering && v.seat == -1)),
+        ride_sample: partner.filter(|p| available && !input_owned && !c.partner.pending()
+            && p.state_age.is_some_and(|age| age <= roam::HIT_WINDOW))
+            .and_then(|p| c.partner.protected_ride().zip(p.state_seq)),
         rules,
         interact: (std::mem::take(&mut c.press_interact) || m.key_pressed(c.settings.interact_key)) && !input_owned,
         key: &key,
@@ -1492,7 +1579,16 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
         && partner.and_then(|p| p.state_age).is_some_and(|age| age <= Duration::from_secs(2));
     c.team.loot.update(them.filter(|_| live_loot).and_then(|p| p.loot));
     c.team.payments = live_loot && c.roam.channels & roam::PAYMENTS != 0;
-    let mut prompt = c.team.step(m, session, &ctx);
+    let mut prompt = c.team.step(m, session, &ctx, &mut c.paired);
+    let mut ride_hint = c.team.ride_hint;
+    if prompt.is_none() && !local_scene && !input_owned
+        && partner.is_some_and(|p| p.state_age.is_some_and(|age| age >= Duration::from_millis(750))
+            && p.state.as_ref().and_then(|s| s.vehicle.as_ref()).is_some_and(|v| v.seat == -1))
+        && c.partner.car().is_some_and(|car| Some(car) == c.latch.sampled_car())
+        && c.me_state.as_ref().and_then(|s| s.vehicle.as_ref()).is_some_and(|v| v.seat >= 0)
+    {
+        prompt = Some(("Driver updates delayed".into(), false));
+    }
     let companion = c.features.companion.taken_ped();
     if let Some(p) = partner {
         let fast = |s: &PlayerState| s.vel[0].hypot(s.vel[1]) >= world::TOO_FAST_TO_LIST;
@@ -1528,7 +1624,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
             rules,
             // The team's revive or ride prompt, when shown, has the key.
             input_owned,
-            interact: ctx.interact && prompt.is_none(),
+            interact: ctx.interact && (prompt.is_none() || c.team.passive_notice()),
             settings: &c.settings,
         };
         let mut timings = [None; 3];
@@ -1550,6 +1646,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
             if let Some(line) = feature.step(m, &f)
                 && prompt.as_ref().is_none_or(|p| line.1 && !p.1)
             {
+                ride_hint = false;
                 prompt = Some(line);
             }
             if let Some((j, t)) = timed { timings[j as usize] = Some((j, t.elapsed())); }
@@ -1580,6 +1677,7 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
             fieldtest::Request::ResetPlayer => {
                 if let Some(p) = me {
                     c.features.spectate.reset(m, Some(p));
+                    c.team.interrupt_ride(&mut c.paired);
                     let text = c.team.reset_player(m, p);
                     dlog!(Info, "fieldtest", "reset: {text}");
                 }
@@ -1593,7 +1691,8 @@ fn frame(m: &Mod, c: &mut Coop, input_owned: bool, start: Instant) {
     }
     // The self-test's and the field test's panels have the corner while they show.
     if c.selftest.is_none() && !c.field.showing() {
-        let info = partner.map(|_| hud::Info { ping_ms, fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: partner_name, them, me: c.me_state.as_ref(), stand_in, prompt });
+        if ride_hint && (input_owned || local_scene || !c.settings.interface.notifications) { prompt = None; }
+        let info = partner.map(|_| hud::Info { ride_style: ride_hint.then_some(c.settings.interface), ping_ms, fresh: !local_scene && partner.and_then(|p| p.state_age).is_some_and(|d| d <= Duration::from_secs(1)), loot: c.team.loot.line(), name: partner_name, them, me: c.me_state.as_ref(), stand_in, prompt });
         c.hud.step(m, c.settings.hud, info);
     }
 

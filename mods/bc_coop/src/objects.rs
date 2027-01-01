@@ -835,7 +835,7 @@ impl Objects {
                 }
             }
         }
-        if self.sites_on && !f.local_scene && let Some(at) = f.me.and_then(|g| world::coords(m, g)) {
+        if self.sites_on && f.effects && !f.local_scene && let Some(at) = f.me.and_then(|g| world::coords(m, g)) {
             self.site_scan(m, f, at, listed.iter().copied());
         }
         let mut objects = 0usize;
